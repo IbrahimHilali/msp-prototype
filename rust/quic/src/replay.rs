@@ -57,6 +57,13 @@ impl ReplayLedger {
                 last_seen_ms INTEGER NOT NULL
             );"
         ).map_err(database)?;
+        // Refuse a damaged replay database rather than admitting commands
+        // with missing or inconsistent replay history.
+        let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .map_err(database)?;
+        if integrity != "ok" {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "replay ledger integrity check failed"));
+        }
         Ok(Self { db: Mutex::new(db), capacity })
     }
 
