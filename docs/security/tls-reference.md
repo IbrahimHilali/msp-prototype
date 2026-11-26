@@ -18,3 +18,15 @@ The Python `tls_transport.py` constructs TLS 1.3-only server and client contexts
 
 ## Next milestone
 Implement Rust QUIC with a maintained QUIC/TLS stack, mutual peer verification, ALPN/version negotiation, certificate-bound capability policy, and negative handshake tests. Retain this TLS/TCP path as a simple reference baseline for transport benchmarking.
+
+## Integration test suite (added 2026-11-26)
+
+`tests/test_mtls_integration.py` generates disposable CA/server/client certificates using OpenSSL and exercises real TLS/TCP connections on loopback:
+
+- trusted certificate and authorized fingerprint -> simulated action response;
+- incorrect server hostname -> connection rejected;
+- untrusted server CA -> connection rejected;
+- untrusted client CA -> no application response;
+- CA-trusted but unauthorized client fingerprint -> no application response.
+
+Run with `PYTHONPATH=src python -m unittest tests.test_mtls_integration -v` (or full unittest discovery). **Tests are committed but execution is not yet independently verified**. They do not validate QUIC, key rotation, revocation, or hardware safety.
