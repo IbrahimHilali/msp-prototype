@@ -39,7 +39,10 @@ class ReplayLedgerTests(unittest.TestCase):
         with self.assertRaises(ReplayRejected):
             self.ledger.claim("peer-a", "cmd", 1000, 1000)
 
-    def test_expired_entries_reclaimed(self):
+    def test_expired_entries_retained_as_tombstones(self):
         self.ledger.claim("peer-a", "old", 1100, 1000)
+        with self.assertRaises(ReplayRejected):
+            self.ledger.claim("peer-a", "old", 3000, 1500)
         self.ledger.claim("peer-a", "new", 2000, 1500)
-        self.ledger.claim("peer-a", "third", 2000, 1500)
+        with self.assertRaises(ReplayRejected):
+            self.ledger.claim("peer-a", "third", 2000, 1500)

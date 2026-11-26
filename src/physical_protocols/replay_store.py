@@ -28,8 +28,12 @@ class ReplayLedger:
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                # Expired entries cannot be replayed: their deadlines have passed.
-                self._db.execute("DELETE FROM commands WHERE deadline_ms <= ?", (now_ms,))
+                # Retain expired IDs as tombstones (matching the Rust QUIC ledger).
+                # Deleting them would let an accepted ID be reused with a fresh
+                # deadline. Capacity exhaustion fails closed instead of evicting.
+                if self._db.execute("SELECT 1 FROM commands WHERE peer = ? AND command_id = ?",
+                                    (peer, command_id)).fetchone():
+                    raise sqlite3.IntegrityError("duplicate")
                 count = self._db.execute("SELECT COUNT(*) FROM commands").fetchone()[0]
                 if count >= self.capacity:
                     raise ReplayRejected("replay ledger capacity exhausted")

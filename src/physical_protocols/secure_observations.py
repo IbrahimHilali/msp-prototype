@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from .authorization import AuthorizationError
 from .core import Frame, read_frame
 from .profiles import Observation
+from .observation_store import ObservationStateStore
 from .sensor_stream import SensorStream
 from .tls_transport import server_context, verified_peer_fingerprint
 
@@ -13,16 +14,30 @@ class ObservationReceiver:
     """Each configured (certificate SHA-256, stream ID) may publish one named sensor.
 
     Sequence state and the latest accepted sample survive reconnects to this
-    receiver. Starting a new receiver resets both. Use on one asyncio loop.
+    receiver. Without a ``store`` a new receiver resets sequence state; with an
+    ``ObservationStateStore`` the sequence/timestamp high-water mark survives
+    restarts, and an observation becomes latest only after it is persisted.
+    The latest sample itself is not persisted. Use on one asyncio loop.
     """
 
-    def __init__(self, grants: Mapping[tuple[str, int], str]):
+    def __init__(self, grants: Mapping[tuple[str, int], str],
+                 store: ObservationStateStore | None = None):
         self._streams = {}
         self._latest = {}
+        self._store = store
         for (peer, stream_id), sensor in grants.items():
             if not isinstance(sensor, str) or not sensor:
                 raise ValueError("sensor name required")
-            self._streams[(peer, stream_id)] = (sensor, SensorStream(stream_id))
+            stream = SensorStream(stream_id)
+            saved = store.load(peer, stream_id) if store is not None else None
+            if saved is not None:
+                stream.restore(saved.last_sequence, saved.last_timestamp_ms,
+                               saved.accepted, saved.gaps)
+            self._streams[(peer, stream_id)] = (sensor, stream)
+
+    def status(self, peer: str, stream_id: int):
+        grant = self._streams.get((peer, stream_id))
+        return None if grant is None else grant[1].status
 
     def latest(self, peer: str, stream_id: int) -> Observation | None:
         return self._latest.get((peer, stream_id))
@@ -33,7 +48,16 @@ class ObservationReceiver:
         if grant is None:
             raise AuthorizationError("no sensor grant")
         sensor, stream = grant
-        self._latest[key] = stream.accept(frame, expected_sensor=sensor)
+        before = stream.status
+        observation = stream.accept(frame, expected_sensor=sensor)
+        if self._store is not None:
+            try:
+                self._store.save(peer, frame.stream_id, stream.status)
+            except BaseException:
+                # Persisting failed: undo the in-memory advance and reject.
+                stream.revert(before)
+                raise
+        self._latest[key] = observation
 
     async def _handle(self, reader, writer):
         try:

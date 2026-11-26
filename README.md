@@ -30,6 +30,7 @@ cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 - [Native/security/performance ADR-0002](docs/adr/0002-native-security-performance.md)
 - [MPCC experimental wire format](docs/spec/mpcc-wire-v0.1.md)
 - [MSP latest-value semantics](docs/spec/msp-latest-value-v0.1.md)
+- [MRP authenticated lifecycle and recovery](docs/spec/mrp-lifecycle-v0.1.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 
