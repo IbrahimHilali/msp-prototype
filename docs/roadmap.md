@@ -1,20 +1,28 @@
-# Roadmap and verification ledger
+# Implementation roadmap and verification ledger — 2026-11-26
 
-| Stage | Scope | Status |
-| --- | --- | --- |
-| 0 | Architecture decision and initial documentation | Drafted; research incomplete |
-| 1 | Binary framing codec and loopback client/server | Python reference implemented; 7 unit tests passed and loopback demo executed |
-| 2 | MSP simulated observation | Python reference implemented; 7 unit tests passed and loopback demo executed |
-| 3 | MRP simulated allowlisted action | Python reference implemented; 7 unit tests passed and loopback demo executed |
-| 4 | Rust core, secure transport, authorization | Not started |
-| 5 | Normative wire specification, fuzzing, conformance | Not started |
-| 6 | ROS 2 adapter and comparative benchmarks | Not started |
+**Architecture:** [ADR-0001](adr/0001-architecture.md), [ADR-0002](adr/0002-native-security-performance.md). Research: https://github.com/IbrahimHilali/model-sensor-protocol-research
 
-No performance, hardware, or security validation is claimed.
+| Milestone | Implementation and verification gate | Status |
+|---|---|---|
+| I0 | Shared MPCC/MSP/MRP architecture | Drafted |
+| I1 | Python MPCC framing + loopback demo | Implemented; seven original unit tests previously reported passing |
+| I2 | Rust MPCC codec, golden vectors, cross-language differential suite | Rust codec source pushed; Rust execution and cross-language suite unverified |
+| I3 | Python incremental decoder and MSP latest-value subscription | Source pushed; queue-level tests reported, end-to-end stress unverified |
+| I4 | Secure remote QUIC/TLS 1.3, authenticated peers | Not implemented |
+| I5 | Unix domain sockets, optional shared memory with isolation | Not implemented |
+| I6 | Capability authorization, replay/duplicate protection, key lifecycle | Not implemented |
+| I7 | MSP schema/time/quality and bounded end-to-end flow control | Partial experimental prototype |
+| I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Simulated allowlisted action only |
+| I9 | Fuzzing, fault injection, conformance, independent validation | Not implemented |
+| I10 | Reproducible Rust/intrinsics/assembly and middleware benchmarks | Not implemented |
+| I11 | Optional ROS 2 adapter and hardware-in-loop | Not implemented |
 
-## Stage 3 update — 2026-11-26
+## Priority order
+1. Verify Rust build, CI and Python/Rust golden vectors.
+2. Threat model and authenticated transport/authorization.
+3. End-to-end memory bounds, subscriptions and recovery.
+4. MRP safety controls and command lifecycle.
+5. Fair benchmarks and optional SIMD/assembly only for proven bottlenecks.
 
-- Implemented MSP latest-value publisher with per-subscriber one-item pending queue and monotonic sequence numbers.
-- Added 3 async unit tests, executed locally: **3 passed** (queue-level tests; not socket end-to-end).
-- Added experimental delivery semantics specification.
-- **Limitations:** no secure transport, authn/authz, reconnect/resume, total transport memory bound, or verified end-to-end socket behavior. Rust tests and CI status not independently verified in this session.
+## Limitations
+Current TCP loopback examples are **not secure** and **must not control real robots**. No performance, security certification, hard real-time guarantee, or hardware validation is claimed.
