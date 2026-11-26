@@ -1,0 +1,43 @@
+{
+  "format": "MPCC v0.1",
+  "valid": [
+    {
+      "name": "single-byte",
+      "kind": 1,
+      "stream_id": 2,
+      "sequence": 3,
+      "payload_hex": "41",
+      "frame_hex": "4d50434301010000000200000000000000030000000141"
+    },
+    {
+      "name": "empty",
+      "kind": 4,
+      "stream_id": 0,
+      "sequence": 0,
+      "payload_hex": "",
+      "frame_hex": "4d504343010400000000000000000000000000000000"
+    },
+    {
+      "name": "two-bytes",
+      "kind": 2,
+      "stream_id": 1,
+      "sequence": 255,
+      "payload_hex": "00ff",
+      "frame_hex": "4d50434301020000000100000000000000ff0000000200ff"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "bad-magic",
+      "frame_hex": "0050434301010000000200000000000000030000000141"
+    },
+    {
+      "name": "truncated-payload",
+      "frame_hex": "4d504343010100000002000000000000000300000001"
+    },
+    {
+      "name": "unknown-kind",
+      "frame_hex": "4d50434301ff00000000000000000000000000000000"
+    }
+  ]
+}
