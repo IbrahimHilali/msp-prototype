@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Local release gate. Runs every CI gate, then release builds, a lockfile
-# drift check and repeated network tests to catch flakiness.
+# drift check, repeated network tests to catch flakiness and a quick
+# benchmark run (harness smoke test, not a performance gate).
 # Usage: bash scripts/release-check.sh [REPEATS]   (default 3)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,4 +29,7 @@ for i in $(seq 1 "$repeats"); do
   python3 -m unittest discover -s tests -p 'test_mtls_*.py'
 done
 
-echo "Release gate passed: CI gates, release builds, lockfiles, ${repeats}x network repeat."
+echo "== benchmark smoke run"
+bash scripts/bench.sh --quick > /dev/null
+
+echo "Release gate passed: CI gates, release builds, lockfiles, ${repeats}x network repeat, benchmark smoke run."

@@ -8,7 +8,8 @@ Experimental implementation of a physical-world communication ecosystem. **Not p
 - **Authenticated loopback transports:** Rust QUIC/TLS 1.3 and Python mTLS/TCP both serve the durable MRP command lifecycle (submit/status/cancel, restart recovery) and certificate-bound MSP observations with persistent sequence state. Both share one SQLite format and pass a cross-language differential suite.
 - **Performance policy:** optimized safe Rust first, optional SIMD/intrinsics or handwritten assembly only after reproducible profiling.
 - **Local target:** Unix domain sockets; shared memory only after isolation/synchronization design.
-- **MCP:** no runtime dependency or bridge. Optional ROS 2 interoperability.
+- **MCP:** no runtime dependency or bridge.
+- **ROS 2 bridge (optional):** verified MSP observations to ROS 2 topics and ROS 2 commands to the authenticated MRP lifecycle; tested with a mocked `rclpy`, not yet against a real ROS 2 install. See [docs/ros2-bridge.md](docs/ros2-bridge.md).
 
 ## Run Python reference
 
@@ -29,7 +30,8 @@ cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 
 ```bash
 bash scripts/verify-ci.sh       # the CI gates
-bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat
+bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat + bench smoke
+bash scripts/bench.sh [--quick] [OUT.jsonl]   # Rust codec, Rust QUIC, Python + ROS 2 bridge benchmarks
 ```
 
 ## Documentation
@@ -38,6 +40,8 @@ bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3
 - [MPCC experimental wire format](docs/spec/mpcc-wire-v0.1.md)
 - [MSP latest-value semantics](docs/spec/msp-latest-value-v0.1.md)
 - [MRP authenticated lifecycle and recovery](docs/spec/mrp-lifecycle-v0.1.md)
+- [ROS 2 bridge](docs/ros2-bridge.md)
+- [Benchmarks and findings](docs/benchmarks/README.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 

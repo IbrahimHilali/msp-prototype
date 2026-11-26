@@ -18,10 +18,17 @@ class ObservationReceiver:
     ``ObservationStateStore`` the sequence/timestamp high-water mark survives
     restarts, and an observation becomes latest only after it is persisted.
     The latest sample itself is not persisted. Use on one asyncio loop.
+
+    An optional ``listener(peer, stream_id, sequence, observation)`` is called
+    after each accepted (and, with a store, persisted) observation, for example
+    the ROS 2 bridge. A listener failure never un-accepts the observation; it is
+    counted in ``listener_errors``.
     """
 
     def __init__(self, grants: Mapping[tuple[str, int], str],
-                 store: ObservationStateStore | None = None):
+                 store: ObservationStateStore | None = None, *, listener=None):
+        self._listener = listener
+        self.listener_errors = 0
         self._streams = {}
         self._latest = {}
         self._store = store
@@ -65,6 +72,11 @@ class ObservationReceiver:
                 stream.revert(before)
                 raise
         self._latest[key] = observation
+        if self._listener is not None:
+            try:
+                self._listener(peer, frame.stream_id, frame.sequence, observation)
+            except Exception:  # the observation stays accepted; the bridge is best-effort
+                self.listener_errors += 1
 
     async def _handle(self, reader, writer):
         try:
