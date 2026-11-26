@@ -273,3 +273,56 @@ mod admission_boundary_tests {
         assert!(full.to_string().contains("replay ledger full"));
     }
 }
+
+#[cfg(test)]
+mod recovery_regression_tests {
+    use super::*;
+    #[test]
+    fn rejected_metadata_write_does_not_consume_replay_id() {
+        let ledger = ReplayLedger::open(Path::new(":memory:"), 1).unwrap();
+        ledger.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER deny_metadata BEFORE INSERT ON accepted_commands
+             BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+        ).unwrap();
+        assert!(ledger.accept_simulated_command("peer", "id", 5000, 1000, "inspect", "sim").is_err());
+        ledger.db.lock().unwrap().execute_batch("DROP TRIGGER deny_metadata").unwrap();
+        ledger.accept_simulated_command("peer", "id", 5000, 1000, "inspect", "sim").unwrap();
+        assert!(ledger.accepted_command("peer", "id").unwrap().is_some());
+    }
+
+    #[test]
+    fn invalid_claims_fail_closed_without_consuming_capacity() {
+        let ledger = ReplayLedger::open(Path::new(":memory:"), 1).unwrap();
+        for (peer, id, deadline, now) in [
+            ("", "id", 5000, 1000),
+            ("peer", "", 5000, 1000),
+            ("peer", "id", 1000, 1000),
+            ("peer", "id", 5000, -1),
+        ] {
+            assert!(ledger.claim(peer, id, deadline, now).is_err());
+        }
+        assert!(ledger.claim("peer", &"x".repeat(129), 5000, 1000).is_err());
+        ledger.claim("peer", "valid", 5000, 1000).unwrap();
+    }
+
+    #[test]
+    fn reopen_preserves_accepted_metadata_and_replay_tombstone() {
+        let path = std::env::temp_dir().join(format!(
+            "mpcc-recovery-{}-{}.sqlite", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        {
+            let ledger = ReplayLedger::open(&path, 2).unwrap();
+            ledger.accept_simulated_command("peer", "stable", 2000, 1000, "inspect", "sim").unwrap();
+        }
+        {
+            let ledger = ReplayLedger::open(&path, 2).unwrap();
+            let accepted = ledger.accepted_command("peer", "stable").unwrap().unwrap();
+            assert_eq!(accepted.action, "inspect");
+            assert_eq!(accepted.target, "sim");
+            assert_eq!(accepted.accepted_at_ms, 1000);
+            assert!(ledger.claim("peer", "stable", 4000, 3000).is_err());
+        }
+        let _ = std::fs::remove_file(path);
+    }
+}
