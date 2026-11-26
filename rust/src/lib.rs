@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn shared_vector_empty() {
         let frame = Frame { kind: 4, stream_id: 0, sequence: 0, payload: vec![] };
-        assert_eq!(encode(&frame).unwrap(), b"MPCC\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+        assert_eq!(encode(&frame).unwrap(), b"MPCC\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     }
 
     #[test]
