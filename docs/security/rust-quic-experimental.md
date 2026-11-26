@@ -64,3 +64,7 @@ Previously expired replay claims were deleted, permitting the same `(peer, comma
 ## Parallel implementation checkpoint — MSP/MRP
 
 While Rust QUIC CI is pending, independent reference modules were added: `src/physical_protocols/sensor_stream.py` validates monotonic observation sequences and timestamps, bounds payloads and tracks gaps; `src/physical_protocols/command_lifecycle.py` models a simulation-only MRP command state machine with cancellation and deadline guards. Both have Python unittest suites. Eight MSP sensor tests passed locally against reconstructed frame/observation dependencies, **not the full repository**. MRP tests and the full CI suite remain unverified in this environment. These modules are not yet integrated into the authenticated QUIC path and do not confer hardware safety.
+
+## Authenticated reference MRP lifecycle integration
+
+The Python loopback-only mTLS/TCP simulation endpoint now accepts an optional in-memory `lifecycle` mapping. When durable replay admission succeeds, the server records an `ACCEPTED` (not executed) `SimulatedCommand` keyed by verified client certificate SHA-256 and command ID. The integration test `test_authenticated_lifecycle_acceptance_only` checks accepted state and duplicate denial. This is a **Python TLS/TCP** integration, **not Rust QUIC**; the mapping is not persistent and has no hardware effect. Full Python CI and Rust QUIC CI are not verified. Local reconstruction of eight sensor-stream tests passed, but does not validate the entire repository.
