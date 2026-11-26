@@ -93,7 +93,8 @@ impl ReplayLedger {
     fn record_claim(&self, peer: &str, command_id: &str, deadline_ms: i64, now_ms: i64,
                     action: Option<(&str, &str)>) -> io::Result<()> {
         if peer.is_empty() || command_id.is_empty() || command_id.len() > 128
-            || deadline_ms <= now_ms || now_ms < 0 {
+            || deadline_ms <= now_ms || now_ms < 0
+            || deadline_ms.saturating_sub(now_ms) > 300_000 {
             return Err(invalid("invalid or expired command"));
         }
         let mut db = self.db.lock().map_err(|_| io::Error::other("replay mutex poisoned"))?;
@@ -324,5 +325,16 @@ mod recovery_regression_tests {
             assert!(ledger.claim("peer", "stable", 4000, 3000).is_err());
         }
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod deadline_policy_tests {
+    use super::*;
+    #[test]
+    fn rejects_excessive_future_deadline() {
+        let ledger = ReplayLedger::open(Path::new(":memory:"), 2).unwrap();
+        assert!(ledger.claim("peer", "too-long", 300_002, 1).is_err());
+        ledger.claim("peer", "bounded", 300_001, 1).unwrap();
     }
 }
