@@ -54,3 +54,9 @@ Tests: `rust/quic/src/replay.rs` includes persistence, duplicate, expiry, capaci
 ## Persistent clock rollback guard
 
 The SQLite replay ledger now records a transactional `last_seen_ms` high-water mark and denies any claim whose observed wall-clock timestamp is lower than the persisted value, including after a process restart. The update is in the same transaction as the replay claim. Rust tests cover rollback before/after reopening the database and failed-transaction behavior. **These tests remain uncompiled and unexecuted locally.** Clock rollback denial may block legitimate operations until time recovers; it is not a trusted time source, and a compromised host can alter both its clock and database. The ledger removes expired claims, so command IDs may be reused after their expiry; strict permanent command-ID uniqueness is not provided. Deployment requires a defined retention policy, trusted time and database protection.
+
+## Replay tombstone retention change
+
+Previously expired replay claims were deleted, permitting the same `(peer, command_id)` to be claimed again with a fresh deadline. The Rust QUIC ledger now **retains all accepted IDs as durable tombstones**. It fails closed once its configured capacity is reached; automatic eviction is deliberately disabled. A production system requires a reviewed bounded-retention/epoch design and operational recovery for a full ledger, without re-enabling command-ID reuse. Tests were adjusted and extended for restart persistence, expired-ID reuse denial and independent SQLite connections.
+
+**Verification:** source pushed, not compiled or tested with Cargo in this session. The container has no Cargo executable and cannot resolve github.com for a checkout. No CI success asserted. Existing `handle_simulated_action` remains a non-replay-protected compatibility path; it must not be deployed as an operational command handler.
