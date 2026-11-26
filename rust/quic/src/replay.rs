@@ -98,7 +98,7 @@ mod tests {
         {
             let ledger = ReplayLedger::open(&path, 2).unwrap();
             assert!(ledger.claim("peer-a", "1", 2000, 1000).is_err());
-            ledger.claim("peer-a", "2", 3000, 2500).unwrap();
+            assert!(ledger.claim("peer-a", "2", 3000, 2500).is_err());
         }
         let _ = std::fs::remove_file(path);
     }
