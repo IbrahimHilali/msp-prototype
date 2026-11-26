@@ -11,3 +11,10 @@
 | 6 | ROS 2 adapter and comparative benchmarks | Not started |
 
 No performance, hardware, or security validation is claimed.
+
+## Stage 3 update — 2026-11-26
+
+- Implemented MSP latest-value publisher with per-subscriber one-item pending queue and monotonic sequence numbers.
+- Added 3 async unit tests, executed locally: **3 passed** (queue-level tests; not socket end-to-end).
+- Added experimental delivery semantics specification.
+- **Limitations:** no secure transport, authn/authz, reconnect/resume, total transport memory bound, or verified end-to-end socket behavior. Rust tests and CI status not independently verified in this session.
