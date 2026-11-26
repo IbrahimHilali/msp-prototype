@@ -10,6 +10,7 @@ from .tls_transport import TransportAuthenticationError, server_context, authori
 from .secure_commands import admit_simulated_command, CommandEnvelopeError
 from .replay_store import ReplayLedger, ReplayRejected
 from .command_lifecycle import SimulatedCommand, CommandState
+from .tls_transport import verified_peer_fingerprint
 
 async def handle_simulated_action(reader, writer, policy: CapabilityPolicy,
                                   replay: ReplayLedger = None, lifecycle: dict = None):
@@ -30,7 +31,7 @@ async def handle_simulated_action(reader, writer, policy: CapabilityPolicy,
                 data = json.loads(frame.payload)
                 cmd = SimulatedCommand(data["command_id"], data["deadline_ms"])
                 cmd.transition(CommandState.ACCEPTED, now_ms=int(time.time() * 1000))
-                lifecycle[(writer.get_extra_info("peername"), cmd.command_id)] = cmd
+                lifecycle[(verified_peer_fingerprint(writer), cmd.command_id)] = cmd
         writer.write(encode(Frame(ACTION_RESULT, frame.stream_id,
                                   frame.sequence, result)))
         await asyncio.wait_for(writer.drain(), timeout=5)
