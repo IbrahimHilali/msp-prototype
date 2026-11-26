@@ -32,3 +32,9 @@ cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings
 5. Untrusted client CA -> no application response.
 
 The `quic` CI job now runs these tests with `--nocapture`. **Compilation and runtime results have not been observed.** Local execution is blocked by absent Cargo and no access to Rust distribution servers. This gate remains open until successful CI logs are inspected; code presence is not test evidence.
+
+## Acceptance-gate refinement
+
+A static review found a Rust integration-test compile blocker: a local variable named `client` shadowed the `client(...)` helper function. This was corrected in commit `a604d98`. Additional negative tests now reject payload-supplied identity fields and action/target capability escalation. These are source-level fixes only; no Cargo compilation evidence is available.
+
+**Required gate:** the `quic` GitHub Actions job must complete successfully, including actual QUIC handshake tests and Clippy. Any failures must be repaired and rerun. The QUIC server currently handles simple simulated actions only; Python SQLite replay protection has **not** been ported or integrated.
