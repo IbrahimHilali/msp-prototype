@@ -1,0 +1,105 @@
+//! Durable, fail-closed SQLite replay claims for simulated QUIC actions.
+//! The claim commits before an acknowledgement. It does not imply execution.
+use std::{io, path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
+use rusqlite::{params, Connection, ErrorCode, TransactionBehavior};
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+fn database(error: rusqlite::Error) -> io::Error {
+    io::Error::other(format!("replay database error: {error}"))
+}
+pub fn unix_time_ms() -> io::Result<i64> {
+    let millis = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid("clock before epoch"))?.as_millis();
+    i64::try_from(millis).map_err(|_| invalid("clock overflow"))
+}
+
+/// The mutex serializes claims made through this instance. SQLite's IMMEDIATE
+/// transaction and UNIQUE constraint also serialize across independent processes.
+pub struct ReplayLedger {
+    db: Mutex<Connection>,
+    capacity: i64,
+}
+impl ReplayLedger {
+    pub fn open(path: &Path, capacity: i64) -> io::Result<Self> {
+        if capacity <= 0 { return Err(invalid("capacity must be positive")); }
+        let db = Connection::open(path).map_err(database)?;
+        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS replay_claims (
+                peer TEXT NOT NULL,
+                command_id TEXT NOT NULL,
+                deadline_ms INTEGER NOT NULL,
+                PRIMARY KEY (peer, command_id)
+            );"
+        ).map_err(database)?;
+        Ok(Self { db: Mutex::new(db), capacity })
+    }
+
+    /// A duplicate, expired command, full ledger, or database failure is denied.
+    pub fn claim(&self, peer: &str, command_id: &str, deadline_ms: i64, now_ms: i64) -> io::Result<()> {
+        if peer.is_empty() || command_id.is_empty() || command_id.len() > 128
+            || deadline_ms <= now_ms || now_ms < 0 {
+            return Err(invalid("invalid or expired command"));
+        }
+        let mut db = self.db.lock().map_err(|_| io::Error::other("replay mutex poisoned"))?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
+        tx.execute("DELETE FROM replay_claims WHERE deadline_ms <= ?1", params![now_ms])
+            .map_err(database)?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM replay_claims", [], |row| row.get(0))
+            .map_err(database)?;
+        if count >= self.capacity {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "replay ledger full"));
+        }
+        match tx.execute(
+            "INSERT INTO replay_claims (peer, command_id, deadline_ms) VALUES (?1, ?2, ?3)",
+            params![peer, command_id, deadline_ms]
+        ) {
+            Ok(_) => tx.commit().map_err(database),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == ErrorCode::ConstraintViolation =>
+            {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "duplicate command"))
+            }
+            Err(e) => Err(database(e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    #[test]
+    fn restart_duplicate_and_expiry() {
+        let path = std::env::temp_dir().join(format!("mpcc-replay-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let ledger = ReplayLedger::open(&path, 2).unwrap();
+            ledger.claim("peer-a", "1", 2000, 1000).unwrap();
+            assert!(ledger.claim("peer-a", "1", 2000, 1000).is_err());
+            ledger.claim("peer-b", "1", 2000, 1000).unwrap();
+            assert!(ledger.claim("peer-a", "2", 2000, 1000).is_err());
+        }
+        {
+            let ledger = ReplayLedger::open(&path, 2).unwrap();
+            assert!(ledger.claim("peer-a", "1", 2000, 1000).is_err());
+            ledger.claim("peer-a", "2", 3000, 2500).unwrap();
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn concurrent_duplicate_only_one_claim() {
+        let path = std::env::temp_dir().join(format!("mpcc-concurrent-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ledger = Arc::new(ReplayLedger::open(&path, 100).unwrap());
+        let handles: Vec<_> = (0..12).map(|_| {
+            let ledger = Arc::clone(&ledger);
+            std::thread::spawn(move || ledger.claim("peer", "same", 2000, 1000).is_ok())
+        }).collect();
+        assert_eq!(handles.into_iter().filter(|h| h.join().unwrap()).count(), 1);
+        drop(ledger);
+        let _ = std::fs::remove_file(path);
+    }
+}
