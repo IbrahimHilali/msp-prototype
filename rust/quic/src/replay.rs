@@ -1,7 +1,7 @@
 //! Durable, fail-closed SQLite replay claims for simulated QUIC actions.
 //! The claim commits before an acknowledgement. It does not imply execution.
 use std::{io, path::Path, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
-use rusqlite::{params, Connection, ErrorCode, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -32,6 +32,10 @@ impl ReplayLedger {
                 command_id TEXT NOT NULL,
                 deadline_ms INTEGER NOT NULL,
                 PRIMARY KEY (peer, command_id)
+            );
+            CREATE TABLE IF NOT EXISTS replay_clock (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                last_seen_ms INTEGER NOT NULL
             );"
         ).map_err(database)?;
         Ok(Self { db: Mutex::new(db), capacity })
@@ -45,6 +49,15 @@ impl ReplayLedger {
         }
         let mut db = self.db.lock().map_err(|_| io::Error::other("replay mutex poisoned"))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
+        let last_seen: Option<i64> = tx.query_row(
+            "SELECT last_seen_ms FROM replay_clock WHERE singleton = 1", [], |row| row.get(0)
+        ).optional().map_err(database)?;
+        if last_seen.is_some_and(|previous| now_ms < previous) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "clock rollback detected"));
+        }
+        tx.execute("INSERT INTO replay_clock(singleton, last_seen_ms) VALUES (1, ?1) \
+                    ON CONFLICT(singleton) DO UPDATE SET last_seen_ms = excluded.last_seen_ms",
+                    params![now_ms]).map_err(database)?;
         tx.execute("DELETE FROM replay_claims WHERE deadline_ms <= ?1", params![now_ms])
             .map_err(database)?;
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM replay_claims", [], |row| row.get(0))
