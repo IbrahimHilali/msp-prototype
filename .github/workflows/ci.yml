@@ -11,6 +11,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e .
+      - run: openssl version
       - run: python -m unittest discover -s tests -v
       - run: python -m physical_protocols.demo
   rust:
