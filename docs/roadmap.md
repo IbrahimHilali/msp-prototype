@@ -26,3 +26,15 @@
 
 ## Limitations
 Current TCP loopback examples are **not secure** and **must not control real robots**. No performance, security certification, hard real-time guarantee, or hardware validation is claimed.
+
+## Research alignment checkpoint — 2026-11-26
+
+Research reference: [ADR-R002](https://github.com/IbrahimHilali/model-sensor-protocol-research/blob/main/docs/architecture-decision-2026-11-26.md), [research roadmap](https://github.com/IbrahimHilali/model-sensor-protocol-research/blob/main/docs/roadmap.md). Detailed mapping: [research traceability](research-traceability.md).
+
+- Added simulated MRP command guard: exact capability check, deadline validation, process-local deduplication, capacity fail-closed.
+- Added five command-guard unit tests; **execution not verified** in this update.
+- Remaining R3 gate: real authenticated QUIC/TLS transport, identity binding, revocation, replay semantics.
+- Remaining R2 gate: executed Rust/Python differential tests and CI verification.
+- Remaining R5 gate: durable command lifecycle, cancellation, independent hardware safety supervision.
+
+No secure transport, real actuator control, or comparative performance improvement is claimed.
