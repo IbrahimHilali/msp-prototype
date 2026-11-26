@@ -1,12 +1,12 @@
-"""Reference mutually authenticated TLS/TCP MPCC action endpoint.
+"""Loopback-only experimental mutual-TLS MPCC simulated action endpoint.
 
-NOT QUIC, NOT hard real-time, and NOT safe for physical actuation.
+This is TLS/TCP, not QUIC; never connect this endpoint to actuators.
 """
 import asyncio
-from .core import ACTION_REQUEST, ACTION_RESULT, ERROR, Frame, encode, read_frame
+from .core import ACTION_REQUEST, ACTION_RESULT, Frame, encode, read_frame
 from .profiles import Action
-from .authorization import CapabilityPolicy
-from .tls_transport import server_context, authorize_peer_action
+from .authorization import AuthorizationError, CapabilityPolicy
+from .tls_transport import TransportAuthenticationError, server_context, authorize_peer_action
 
 async def handle_simulated_action(reader, writer, policy: CapabilityPolicy):
     try:
@@ -15,12 +15,13 @@ async def handle_simulated_action(reader, writer, policy: CapabilityPolicy):
             raise ValueError("action request required")
         action = Action.parse(frame.payload)
         authorize_peer_action(writer, action, policy)
-        result = Frame(ACTION_RESULT, frame.stream_id, frame.sequence, b"simulated-only")
-        writer.write(encode(result))
+        writer.write(encode(Frame(ACTION_RESULT, frame.stream_id,
+                                  frame.sequence, b"simulated-only")))
         await asyncio.wait_for(writer.drain(), timeout=5)
-    except (Exception, asyncio.CancelledError):
-        # Fail closed. Do not reflect policy or certificate details to the peer.
-        raise
+    except (AuthorizationError, TransportAuthenticationError, ValueError,
+            asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
+        # Close without an application response; never disclose policy details.
+        pass
     finally:
         writer.close()
         try:
