@@ -73,8 +73,8 @@ async fn authorized_action_roundtrip_and_denied_capability() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
-    let client = client(&c, "client", "ca");
-    let connection = connect(&client, address, "localhost").await.unwrap();
+    let authorized_endpoint = client(&c, "client", "ca");
+    let connection = connect(&authorized_endpoint, address, "localhost").await.unwrap();
     send_frame(&connection, &Frame { kind: 2, stream_id: 9, sequence: 7,
         payload: br#"{"name":"inspect","target":"sim-room"}"#.to_vec() }).await.unwrap();
     let response = receive_frame(&connection).await.unwrap();
