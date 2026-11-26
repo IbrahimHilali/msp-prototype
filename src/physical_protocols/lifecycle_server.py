@@ -109,6 +109,8 @@ class LifecycleServer:
 
     def dispatch(self, peer: str, envelope: dict) -> CommandRecord:
         now_ms = self.clock()
+        # A revoked certificate may not submit, observe or cancel anything.
+        self.policy.check_not_revoked(peer)
         op = envelope["op"]
         if op == "submit":
             action = envelope["action"]

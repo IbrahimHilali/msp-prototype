@@ -99,3 +99,15 @@ async fn grants_bind_certificate_stream_and_sensor() {
     assert!(r.latest(&peer, 7).is_none());
     assert_eq!(publish(&f, "client", addr, &mut rx, &[sample(1, 1.0, 1, "temperature", 7)]).await.unwrap(), 1);
 }
+
+#[tokio::test]
+async fn revoked_publisher_is_refused() {
+    let f = Fixture::new();
+    let peer = f.fingerprint("client.pem");
+    let r = receiver(&f);
+    let (addr, _endpoint, mut rx) = start(&f, &r);
+    assert_eq!(publish(&f, "client", addr, &mut rx, &[sample(1, 1.0, 1, "temperature", 7)]).await.unwrap(), 1);
+    r.revoke(&peer);
+    assert!(publish(&f, "client", addr, &mut rx, &[sample(2, 2.0, 2, "temperature", 7)]).await.is_err());
+    assert_eq!(r.latest(&peer, 7).unwrap().value, 1.0);
+}

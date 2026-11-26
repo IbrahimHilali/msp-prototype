@@ -2,20 +2,22 @@
 
 **Architecture:** [ADR-0001](adr/0001-architecture.md), [ADR-0002](adr/0002-native-security-performance.md). Research: https://github.com/IbrahimHilali/model-sensor-protocol-research
 
-| Milestone | Implementation and verification gate | Status |
+| Milestone | Implementation and verification gate | Status (2026-11-26, local gate) |
 |---|---|---|
 | I0 | Shared MPCC/MSP/MRP architecture | Drafted |
-| I1 | Python MPCC framing + loopback demo | Implemented; seven original unit tests previously reported passing |
-| I2 | Rust MPCC codec, golden vectors, cross-language differential suite | Rust codec source pushed; Rust execution and cross-language suite unverified |
-| I3 | Python incremental decoder and MSP latest-value subscription | Source pushed; queue-level tests reported, end-to-end stress unverified |
-| I4 | Secure remote QUIC/TLS 1.3, authenticated peers | Not implemented |
+| I1 | Python MPCC framing + loopback demo | Implemented and verified locally |
+| I2 | Rust MPCC codec, golden vectors, cross-language differential suite | Implemented; golden vectors, generated frames and seeded mutation fuzzing agree Python↔Rust |
+| I3 | Python incremental decoder and MSP latest-value subscription | Implemented; queue-level tests pass |
+| I4 | Secure remote QUIC/TLS 1.3, authenticated peers | Implemented for loopback (quinn/rustls, mTLS, no 0-RTT, ALPN pinned); negative tests pass |
 | I5 | Unix domain sockets, optional shared memory with isolation | Not implemented |
-| I6 | Capability authorization, replay/duplicate protection, key lifecycle | Not implemented |
-| I7 | MSP schema/time/quality and bounded end-to-end flow control | Partial experimental prototype |
-| I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Simulated allowlisted action only |
-| I9 | Fuzzing, fault injection, conformance, independent validation | Not implemented |
+| I6 | Capability authorization, replay/duplicate protection, key lifecycle | Certificate-bound grants, live revocation, durable tombstoned replay ledger, clock-rollback guard. Key rotation and CRL/OCSP not implemented |
+| I7 | MSP schema/time/quality and bounded end-to-end flow control | Strict observation schema, durable per-certificate sequence/timestamp high-water over mTLS and QUIC. Quality fields and flow control not implemented |
+| I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Durable submit/status/cancel over mTLS and QUIC with restart recovery, shared ledger format. Hardware safety supervision not implemented |
+| I9 | Fuzzing, fault injection, conformance, independent validation | Seeded differential mutation fuzzing and shared conformance fixtures. Coverage-guided fuzzing and independent validation not done |
 | I10 | Reproducible Rust/intrinsics/assembly and middleware benchmarks | Not implemented |
 | I11 | Optional ROS 2 adapter and hardware-in-loop | Not implemented |
+
+Verification: `bash scripts/release-check.sh` (all CI gates, release builds, lockfile drift, repeated network tests). GitHub Actions is blocked by an account billing limit, so hosted CI has not executed these gates.
 
 ## Priority order
 1. Verify Rust build, CI and Python/Rust golden vectors.

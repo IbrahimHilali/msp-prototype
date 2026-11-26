@@ -60,14 +60,28 @@ pub struct Grant {
     pub target: String,
 }
 
+/// Certificate-bound grants plus a live revocation set. Revocation takes effect
+/// on the next request, including on connections that are already open.
 #[derive(Default)]
-pub struct Capabilities { grants: HashSet<Grant> }
+pub struct Capabilities { grants: HashSet<Grant>, revoked: std::sync::RwLock<HashSet<String>> }
 
 impl Capabilities {
     pub fn new(grants: impl IntoIterator<Item = Grant>) -> Self {
-        Self { grants: grants.into_iter().collect() }
+        Self { grants: grants.into_iter().collect(), revoked: Default::default() }
+    }
+    /// Revoke every capability of a certificate, by SHA-256 fingerprint.
+    pub fn revoke(&self, peer_sha256: &str) {
+        self.revoked.write().unwrap_or_else(|e| e.into_inner()).insert(peer_sha256.to_owned());
+    }
+    /// Fails closed when the certificate has been revoked.
+    pub fn check_not_revoked(&self, peer_sha256: &str) -> io::Result<()> {
+        if self.revoked.read().unwrap_or_else(|e| e.into_inner()).contains(peer_sha256) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "certificate revoked"));
+        }
+        Ok(())
     }
     pub fn authorize(&self, peer_sha256: &str, action: &str, target: &str) -> io::Result<()> {
+        self.check_not_revoked(peer_sha256)?;
         if !matches!(action, "inspect" | "stop") || target.is_empty() ||
             !self.grants.contains(&Grant {
                 certificate_sha256: peer_sha256.to_string(),
@@ -258,6 +272,8 @@ pub const LIFECYCLE_REQUEST_LIMIT: u32 = 2;
 
 fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabilities,
                       ledger: &CommandLedger, now_ms: i64) -> io::Result<CommandRecord> {
+    // A revoked certificate may not submit, observe or cancel anything.
+    policy.check_not_revoked(peer)?;
     match envelope {
         Envelope::Submit { command_id, deadline_ms, action, target } => {
             policy.authorize(peer, &action, &target)?;

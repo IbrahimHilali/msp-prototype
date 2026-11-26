@@ -25,6 +25,7 @@ class ObservationReceiver:
         self._streams = {}
         self._latest = {}
         self._store = store
+        self._revoked = set()
         for (peer, stream_id), sensor in grants.items():
             if not isinstance(sensor, str) or not sensor:
                 raise ValueError("sensor name required")
@@ -39,10 +40,16 @@ class ObservationReceiver:
         grant = self._streams.get((peer, stream_id))
         return None if grant is None else grant[1].status
 
+    def revoke(self, peer: str) -> None:
+        """Revoke a publisher certificate; takes effect on its next frame."""
+        self._revoked.add(peer)
+
     def latest(self, peer: str, stream_id: int) -> Observation | None:
         return self._latest.get((peer, stream_id))
 
     def _accept(self, peer: str, frame: Frame):
+        if peer in self._revoked:
+            raise AuthorizationError("certificate revoked")
         key = (peer, frame.stream_id)
         grant = self._streams.get(key)
         if grant is None:

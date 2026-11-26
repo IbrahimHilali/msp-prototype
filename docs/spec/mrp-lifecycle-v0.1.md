@@ -1,8 +1,14 @@
 # MRP authenticated command lifecycle v0.1 (experimental, simulation only)
 
-Implemented by `src/physical_protocols/lifecycle_store.py` (durable state) and
-`src/physical_protocols/lifecycle_server.py` (loopback mutual TLS 1.3 over TCP).
-Not QUIC. Never connect to actuators.
+Implemented twice with identical semantics and one shared SQLite format:
+
+| | Python reference | Rust |
+|---|---|---|
+| Ledger | `lifecycle_store.CommandLedger` | `mpcc_quic::lifecycle::CommandLedger` |
+| Transport | `lifecycle_server.LifecycleServer` (mutual TLS 1.3 over TCP) | `mpcc_quic::handle_lifecycle_connection` (QUIC, TLS 1.3, mTLS) |
+| MSP | `secure_observations.ObservationReceiver` + `observation_store` | `mpcc_quic::msp` + `handle_observation_connection` |
+
+Loopback only. Never connect to actuators.
 
 ## Identity and scope
 - Identity is the SHA-256 fingerprint of the verified client certificate. Payloads never carry identity.
@@ -16,7 +22,10 @@ Not QUIC. Never connect to actuators.
 | `status` | `op`, `command_id` |
 | `cancel` | `op`, `command_id` |
 
-Unknown ops or extra fields are rejected. The reply is an `ACTION_RESULT` frame carrying `{"command_id", "state"}` with the request's stream ID and sequence. Up to 32 requests may share one TLS session. **Any rejection closes the session without a reply**; the client reconnects to continue.
+Unknown ops, extra or duplicate keys, non-UTF-8 encodings, non-integer or out-of-range deadlines, and identifiers over their byte limits (`command_id` 128, target 256 UTF-8 bytes) are rejected identically by both parsers (`conformance/mrp-lifecycle-v0.1-envelopes.json`). The reply is an `ACTION_RESULT` frame carrying `{"command_id", "state"}` with the request's stream ID and sequence. Up to 32 requests may share one TLS session or QUIC connection; QUIC then closes with application code 2. **Any rejection closes the session without a reply** (QUIC application code 1); the client reconnects to continue.
+
+## Revocation
+`CapabilityPolicy.revoke` / `Capabilities::revoke` and `ObservationReceiver.revoke` take effect on the next request, including on connections that are already open. A revoked certificate cannot submit, read status, cancel or publish observations. Revocation state is in memory and must be re-applied by the operator at start-up.
 
 Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set only by the local simulator through `CommandLedger.transition`.
 
@@ -32,7 +41,7 @@ Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set
 - On restart: `accepted` stays `accepted`; `running` becomes `failed` (outcome unknown, never reported as success); any non-terminal command past its deadline becomes `expired`.
 
 ## MSP stream recovery
-`ObservationStateStore` persists each `(fingerprint, stream_id)` sequence and timestamp high-water mark (sequence stored as text to keep full `u64` range). `ObservationReceiver(grants, store=...)` restores it on start, so replayed sequences and timestamp regressions are rejected after a restart. An observation becomes "latest" only after its high-water mark is persisted.
+Observations must have exactly `sensor` (1–128 UTF-8 bytes), `value` (finite number, not boolean), `unit` (1–32 bytes) and `timestamp_ms` (integer in `0..2^63`), with no duplicate keys. `ObservationStateStore` / `ObservationStore` persist each `(fingerprint, stream_id)` sequence and timestamp high-water mark (sequence stored as text to keep full `u64` range). `ObservationReceiver(grants, store=...)` restores it on start, so replayed sequences and timestamp regressions are rejected after a restart. An observation becomes "latest" only after its high-water mark is persisted.
 
 ## Not covered
-QUIC transport for this lifecycle (the Rust QUIC path still admits only), revocation and key rotation, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.
+Persistent revocation lists, CRL/OCSP and key rotation, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.

@@ -36,3 +36,15 @@ Run GitHub Actions on the updated commit, fix any failures, then implement authe
 - After the fixes, all gates passed locally: 99 Python tests, Rust core, 3 differential tests, 24 QUIC tests, Clippy on both crates.
 - Added the durable authenticated MRP lifecycle and MSP high-water persistence described in [mrp-lifecycle-v0.1](spec/mrp-lifecycle-v0.1.md), with 8 real-mTLS reconnect/restart tests and 20 unit tests.
 - The Python replay ledger now retains expired IDs as tombstones, matching the Rust ledger.
+
+## Release gate checkpoint — 2026-11-26 (late evening)
+
+`bash scripts/release-check.sh 3` passed locally (Python 3.13, Rust 1.97, OpenSSL 3):
+- 113 Python tests, including cross-language differential suites.
+- 60 Rust tests (10 core, 50 QUIC: unit, QUIC lifecycle, QUIC MSP, negative transport, replay).
+- Clippy `-D warnings` on both crates, release builds, unchanged lockfiles, QUIC and mTLS network tests repeated 3 times without failure.
+- Seeded mutation fuzzing: 12 000 inputs per run across codec, envelopes and observations. A further 600 000 inputs across extra seeds also agreed between Python and Rust.
+
+Found and fixed during this work: the QUIC test deadline regression, two Clippy failures, expired command-ID reuse in the Python ledger, a lost final reply at the QUIC request bound, and parser divergences (duplicate keys, UTF-16/BOM payloads, code-point vs byte length limits, loose observation types).
+
+The `ssl.SSLCertVerificationError` traceback printed during the Python suite is logged by asyncio for the intentional untrusted-CA test; it is not a failure.

@@ -164,6 +164,24 @@ class AuthenticatedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replies, [{"command_id": "r", "state": "accepted"}, None])
         self.assertEqual((await self.session(self.op("status", "r")))[0]["state"], "accepted")
 
+    async def test_revocation_blocks_every_operation(self):
+        await self.session(self.submit("rev"))
+        self.policy.revoke(self.peer)
+        for envelope in (self.op("status", "rev"), self.op("cancel", "rev"), self.submit("rev2")):
+            with self.subTest(op=envelope["op"]):
+                self.assertEqual(await self.session(envelope), [None])
+        self.assertEqual(self.ledger.status(self.peer, "rev", now_ms=now_ms()).state, CommandState.ACCEPTED)
+
+    async def test_revoked_sensor_is_refused(self):
+        from physical_protocols.core import Frame as F
+        receiver = ObservationReceiver({(self.sensor_peer, 7): "temperature"})
+        sample = lambda seq: F(OBSERVATION, 7, seq, Observation("temperature", 1.0, "Cel", seq).serialize())
+        receiver._accept(self.sensor_peer, sample(1))
+        receiver.revoke(self.sensor_peer)
+        with self.assertRaises(PermissionError):
+            receiver._accept(self.sensor_peer, sample(2))
+        self.assertEqual(receiver.status(self.sensor_peer, 7).last_sequence, 1)
+
     async def test_request_bound_per_session(self):
         from physical_protocols.lifecycle_server import MAX_REQUESTS_PER_SESSION
         envelopes = [self.submit("bound")] + [self.op("status", "bound")] * MAX_REQUESTS_PER_SESSION

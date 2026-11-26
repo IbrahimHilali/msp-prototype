@@ -172,3 +172,25 @@ async fn expiry_is_observed_after_reconnect() {
     assert_eq!(session(&f, s.addr, "client", &[op("cancel", "short")]).await, [None]);
     s.stop().await;
 }
+
+#[tokio::test]
+async fn revocation_applies_to_open_connections_and_all_operations() {
+    let (f, policy, peer) = setup();
+    let s = Server::start(&f, &policy);
+    let client = client_endpoint("127.0.0.1:0".parse().unwrap(),
+        client_config(&f.p("client.pem"), &f.p("client.key"), &f.p("ca.pem")).unwrap()).unwrap();
+    let conn = connect(&client, s.addr, "localhost").await.unwrap();
+    send_frame(&conn, &Frame { kind: 2, stream_id: 1, sequence: 1, payload: serde_json::to_vec(&submit("r")).unwrap() })
+        .await.unwrap();
+    assert_eq!(receive_frame(&conn).await.unwrap().kind, 3);
+    policy.revoke(&peer);
+    // Same, still-open connection: the next request is refused and the connection closed.
+    send_frame(&conn, &Frame { kind: 2, stream_id: 1, sequence: 2,
+        payload: serde_json::to_vec(&op("status", "r")).unwrap() }).await.unwrap();
+    assert!(receive_frame(&conn).await.is_err());
+    for envelope in [op("status", "r"), op("cancel", "r"), submit("r2")] {
+        assert_eq!(session(&f, s.addr, "client", &[envelope]).await, [None]);
+    }
+    assert_eq!(s.ledger.status(&peer, "r", unix_time_ms().unwrap()).unwrap().state, CommandState::Accepted);
+    s.stop().await;
+}
