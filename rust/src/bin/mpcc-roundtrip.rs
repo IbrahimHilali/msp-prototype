@@ -1,5 +1,6 @@
 //! Canonicalize a single hex-encoded MPCC frame, for Python/Rust differential CI.
 //! Usage: mpcc-roundtrip HEX_FRAME ; stdout canonical hex, errors exit nonzero.
+//!        mpcc-roundtrip --stdin ; one hex frame per line, prints "ok HEX" or "err" per line.
 use mpcc_core::{decode, encode};
 use std::fmt::Write;
 
@@ -13,9 +14,8 @@ fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
-fn run() -> Result<String, String> {
-    let arg = std::env::args().nth(1).ok_or("expected hex frame")?;
-    let bytes = hex_to_bytes(&arg).map_err(str::to_owned)?;
+fn canonical(arg: &str) -> Result<String, String> {
+    let bytes = hex_to_bytes(arg).map_err(str::to_owned)?;
     let frame = decode(&bytes).map_err(|e| format!("{e:?}"))?;
     let canonical = encode(&frame).map_err(|e| format!("{e:?}"))?;
     let mut output = String::with_capacity(canonical.len() * 2);
@@ -23,7 +23,25 @@ fn run() -> Result<String, String> {
     Ok(output)
 }
 
+fn run() -> Result<String, String> {
+    let arg = std::env::args().nth(1).ok_or("expected hex frame")?;
+    canonical(&arg)
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--stdin") {
+        use std::io::{BufRead, Write as _};
+        let stdout = std::io::stdout();
+        let mut out = std::io::BufWriter::new(stdout.lock());
+        for line in std::io::stdin().lock().lines() {
+            let line = line.expect("stdin");
+            match canonical(line.trim()) {
+                Ok(hex) => writeln!(out, "ok {hex}"),
+                Err(_) => writeln!(out, "err"),
+            }.expect("stdout");
+        }
+        return;
+    }
     match run() {
         Ok(s) => println!("{s}"),
         Err(e) => {

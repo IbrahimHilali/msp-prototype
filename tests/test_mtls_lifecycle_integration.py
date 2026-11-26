@@ -164,6 +164,37 @@ class AuthenticatedLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replies, [{"command_id": "r", "state": "accepted"}, None])
         self.assertEqual((await self.session(self.op("status", "r")))[0]["state"], "accepted")
 
+    async def test_request_bound_per_session(self):
+        from physical_protocols.lifecycle_server import MAX_REQUESTS_PER_SESSION
+        envelopes = [self.submit("bound")] + [self.op("status", "bound")] * MAX_REQUESTS_PER_SESSION
+        replies = await self.session(*envelopes)
+        self.assertEqual(len(replies), MAX_REQUESTS_PER_SESSION + 1)
+        self.assertTrue(all(r is not None for r in replies[:MAX_REQUESTS_PER_SESSION]))
+        self.assertIsNone(replies[-1])
+
+    async def test_framing_abuse_closes_without_reply(self):
+        context = client_context(self.root / "client.pem", self.root / "client.key", self.root / "ca.pem")
+        good = encode(Frame(ACTION_REQUEST, 1, 1, json.dumps(self.submit("abuse")).encode()))
+        oversized = bytearray(encode(Frame(ACTION_REQUEST, 1, 1, b"")))
+        oversized[18:22] = (2**32 - 1).to_bytes(4, "big")
+        wrong_kind = bytearray(good)
+        wrong_kind[5] = OBSERVATION
+        for raw in (bytes(oversized), b"XPCC" + good[4:], bytes(wrong_kind), good[:-1]):
+            with self.subTest(raw=raw[:8]):
+                reader, writer = await asyncio.open_connection(
+                    "127.0.0.1", self.port, ssl=context, server_hostname="localhost")
+                writer.write(raw)
+                await writer.drain()
+                if raw == good[:-1]:
+                    writer.write_eof() if writer.can_write_eof() else None
+                self.assertEqual(await asyncio.wait_for(reader.read(), timeout=10), b"")
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (OSError, ConnectionError):
+                    pass
+        self.assertEqual(await self.session(self.op("status", "abuse")), [None])
+
     async def test_expiry_observed_after_reconnect(self):
         await self.session(self.submit("short", deadline_ms=now_ms() + 300))
         await asyncio.sleep(0.4)

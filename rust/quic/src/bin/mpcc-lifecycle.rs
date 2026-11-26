@@ -3,6 +3,8 @@
 //! Usage:
 //!   mpcc-lifecycle parse HEX_PAYLOAD
 //!       stdout: canonical JSON array of the envelope; exit 2 if rejected.
+//!   mpcc-lifecycle parse-stdin
+//!       one hex payload per line; prints the canonical array or "null" per line.
 //!   mpcc-lifecycle ledger DB NOW_MS submit PEER ID ACTION TARGET DEADLINE_MS
 //!   mpcc-lifecycle ledger DB NOW_MS status|cancel PEER ID
 //!   mpcc-lifecycle ledger DB NOW_MS transition PEER ID STATE
@@ -33,6 +35,17 @@ fn main() {
             match parse_envelope(&bytes) {
                 Ok(envelope) => println!("{}", envelope.canonical()),
                 Err(e) => fail(2, e),
+            }
+        }
+        ["parse-stdin"] => {
+            use std::io::{BufRead, Write};
+            let stdout = io::stdout();
+            let mut out = io::BufWriter::new(stdout.lock());
+            for line in io::stdin().lock().lines() {
+                let line = line.unwrap_or_else(|e| fail(64, e));
+                let parsed = hex(line.trim()).ok().and_then(|b| parse_envelope(&b).ok());
+                let text = parsed.map_or_else(|| "null".to_owned(), |e| e.canonical().to_string());
+                writeln!(out, "{text}").unwrap_or_else(|e| fail(64, e));
             }
         }
         ["ledger", db, now, rest @ ..] => {

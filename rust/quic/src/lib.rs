@@ -251,6 +251,9 @@ pub const MAX_REQUESTS_PER_CONNECTION: usize = 32;
 /// Application close code sent when a lifecycle request is rejected.
 pub const LIFECYCLE_REJECTED: u32 = 1;
 
+/// Application close code sent after [`MAX_REQUESTS_PER_CONNECTION`] requests.
+pub const LIFECYCLE_REQUEST_LIMIT: u32 = 2;
+
 fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabilities,
                       ledger: &CommandLedger, now_ms: i64) -> io::Result<CommandRecord> {
     match envelope {
@@ -294,6 +297,10 @@ pub async fn handle_lifecycle_connection(
             }).await?;
             answered += 1;
         }
+        // Bound reached. Let the peer read the last reply (it closes when done),
+        // then close so no further request is served on this connection.
+        let _ = tokio::time::timeout(IO_TIMEOUT, connection.closed()).await;
+        connection.close(LIFECYCLE_REQUEST_LIMIT.into(), b"request limit");
         Ok(answered)
     }.await;
     if result.is_err() {

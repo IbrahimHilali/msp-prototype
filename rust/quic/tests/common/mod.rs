@@ -39,3 +39,16 @@ impl Fixture {
     }
 }
 impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); } }
+
+impl Fixture {
+    /// A second, untrusted CA and a client certificate it signed.
+    pub fn add_rogue_client(&self) {
+        self.run(&["req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+            "-subj","/CN=rogue","-keyout","rogue.key","-out","rogue.pem"]);
+        self.run(&["req","-newkey","rsa:2048","-nodes","-subj","/CN=client",
+            "-keyout","rogueclient.key","-out","rogueclient.csr"]);
+        fs::write(self.p("rogueclient.ext"), "extendedKeyUsage=clientAuth\n").unwrap();
+        self.run(&["x509","-req","-in","rogueclient.csr","-CA","rogue.pem","-CAkey","rogue.key",
+            "-CAcreateserial","-days","1","-out","rogueclient.pem","-extfile","rogueclient.ext"]);
+    }
+}
