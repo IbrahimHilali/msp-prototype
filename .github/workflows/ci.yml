@@ -34,6 +34,7 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_rust_differential.py' -v
       - run: python -m unittest discover -s tests -p 'test_rust_lifecycle_differential.py' -v
       - run: python -m unittest discover -s tests -p 'test_differential_fuzz.py' -v
+      - run: python -m unittest discover -s tests -p 'test_rust_unix_interop.py' -v
   quic:
     runs-on: ubuntu-latest
     steps:

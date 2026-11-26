@@ -7,7 +7,8 @@ Experimental implementation of a physical-world communication ecosystem. **Not p
 - **MRP:** high-level robotics action profile; current implementation only simulates allowlisted actions.
 - **Authenticated loopback transports:** Rust QUIC/TLS 1.3 and Python mTLS/TCP both serve the durable MRP command lifecycle (submit/status/cancel, restart recovery) and certificate-bound MSP observations with persistent sequence state. Both share one SQLite format and pass a cross-language differential suite.
 - **Performance policy:** optimized safe Rust first, optional SIMD/intrinsics or handwritten assembly only after reproducible profiling.
-- **Local target:** Unix domain sockets; shared memory only after isolation/synchronization design.
+- **Local transport:** Unix domain sockets in Python and Rust, authenticated by kernel peer credentials (UID allowlist), serving the same MRP lifecycle and MSP streams. Shared memory only after isolation/synchronization design.
+- **Remote QUIC:** loopback by default; opt-in non-loopback deployment through an explicit network allowlist with Retry address validation.
 - **MCP:** no runtime dependency or bridge. Optional ROS 2 interoperability.
 
 ## Run Python reference
@@ -38,6 +39,7 @@ bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3
 - [MPCC experimental wire format](docs/spec/mpcc-wire-v0.1.md)
 - [MSP latest-value semantics](docs/spec/msp-latest-value-v0.1.md)
 - [MRP authenticated lifecycle and recovery](docs/spec/mrp-lifecycle-v0.1.md)
+- [MPCC over Unix domain sockets](docs/spec/mpcc-unix-socket-v0.1.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 
