@@ -165,6 +165,38 @@ pub async fn receive_frame(connection: &Connection) -> io::Result<Frame> {
     decode(&bytes).map_err(|e| invalid(format!("{e:?}")))
 }
 
+
+/// Process one authenticated MPCC action and return a simulated result.
+/// This endpoint has no hardware access. Replay-safe command envelopes
+/// must be added before any operational use.
+pub async fn handle_simulated_action(
+    connection: &Connection,
+    policy: &Capabilities,
+) -> io::Result<()> {
+    let peer = verified_peer_fingerprint(connection)?;
+    let request = receive_frame(connection).await?;
+    if request.kind != 2 {
+        return Err(invalid("ACTION_REQUEST required"));
+    }
+    if request.payload.len() > 8192 {
+        return Err(invalid("action payload too large"));
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(&request.payload).map_err(invalid)?;
+    let fields = value.as_object().ok_or_else(|| invalid("object required"))?;
+    if fields.len() != 2 || !fields.contains_key("name") || !fields.contains_key("target") {
+        return Err(invalid("unexpected action fields"));
+    }
+    let name = fields["name"].as_str().ok_or_else(|| invalid("action name required"))?;
+    let target = fields["target"].as_str().ok_or_else(|| invalid("target required"))?;
+    policy.authorize(&peer, name, target)?;
+    let response = Frame {
+        kind: 3, stream_id: request.stream_id, sequence: request.sequence,
+        payload: b"simulated-only".to_vec(),
+    };
+    send_frame(connection, &response).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
