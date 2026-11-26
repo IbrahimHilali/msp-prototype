@@ -36,5 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --manifest-path rust/quic/Cargo.toml --all-targets
+      - run: openssl version
+      - run: cargo test --manifest-path rust/quic/Cargo.toml --all-targets -- --nocapture
       - run: cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings
