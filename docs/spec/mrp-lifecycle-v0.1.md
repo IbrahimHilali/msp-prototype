@@ -1,0 +1,47 @@
+# MRP authenticated command lifecycle v0.1 (experimental, simulation only)
+
+Implemented twice with identical semantics and one shared SQLite format:
+
+| | Python reference | Rust |
+|---|---|---|
+| Ledger | `lifecycle_store.CommandLedger` | `mpcc_quic::lifecycle::CommandLedger` |
+| Transport | `lifecycle_server.LifecycleServer` (mutual TLS 1.3 over TCP) | `mpcc_quic::handle_lifecycle_connection` (QUIC, TLS 1.3, mTLS) |
+| MSP | `secure_observations.ObservationReceiver` + `observation_store` | `mpcc_quic::msp` + `handle_observation_connection` |
+
+Loopback only. Never connect to actuators.
+
+## Identity and scope
+- Identity is the SHA-256 fingerprint of the verified client certificate. Payloads never carry identity.
+- Every command is keyed by `(fingerprint, command_id)`. A peer can only read or cancel its own commands; another peer's command is indistinguishable from a missing one.
+- `submit` requires an exact capability grant for `(fingerprint, action, target)`. `status` and `cancel` require ownership only, so a peer can still stop its own queued work.
+
+## Wire envelopes (JSON in an MPCC `ACTION_REQUEST` frame)
+| op | fields |
+|---|---|
+| `submit` | `op`, `command_id`, `deadline_ms`, `action: {name, target}` |
+| `status` | `op`, `command_id` |
+| `cancel` | `op`, `command_id` |
+
+Unknown ops, extra or duplicate keys, non-UTF-8 encodings, non-integer or out-of-range deadlines, and identifiers over their byte limits (`command_id` 128, target 256 UTF-8 bytes) are rejected identically by both parsers (`conformance/mrp-lifecycle-v0.1-envelopes.json`). The reply is an `ACTION_RESULT` frame carrying `{"command_id", "state"}` with the request's stream ID and sequence. Up to 32 requests may share one TLS session or QUIC connection; QUIC then closes with application code 2. **Any rejection closes the session without a reply** (QUIC application code 1); the client reconnects to continue.
+
+## Revocation
+`CapabilityPolicy.revoke` / `Capabilities::revoke` and `ObservationReceiver.revoke` take effect on the next request, including on connections that are already open. A revoked certificate cannot submit, read status, cancel or publish observations. Revocation state is in memory and must be re-applied by the operator at start-up.
+
+Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set only by the local simulator through `CommandLedger.transition`.
+
+## States
+`accepted → running → succeeded | failed`, with `cancelled` and `expired` reachable from any non-terminal state. Terminal states never change. Transition rules come from `SimulatedCommand` in `command_lifecycle.py`.
+
+## Durability, replay and recovery
+- Replay claim and lifecycle state are one SQLite row written in one `BEGIN IMMEDIATE` transaction.
+- Deadlines must be in the future and at most 300 000 ms ahead (same bound as the Rust QUIC ledger).
+- Accepted IDs are retained as tombstones after expiry; capacity exhaustion fails closed rather than evicting.
+- A persisted clock high-water mark rejects wall-clock rollback, including across restarts.
+- `PRAGMA integrity_check`, unreadable files and unknown persisted states fail closed at startup.
+- On restart: `accepted` stays `accepted`; `running` becomes `failed` (outcome unknown, never reported as success); any non-terminal command past its deadline becomes `expired`.
+
+## MSP stream recovery
+Observations must have exactly `sensor` (1–128 UTF-8 bytes), `value` (finite number, not boolean), `unit` (1–32 bytes) and `timestamp_ms` (integer in `0..2^63`), with no duplicate keys. `ObservationStateStore` / `ObservationStore` persist each `(fingerprint, stream_id)` sequence and timestamp high-water mark (sequence stored as text to keep full `u64` range). `ObservationReceiver(grants, store=...)` restores it on start, so replayed sequences and timestamp regressions are rejected after a restart. An observation becomes "latest" only after its high-water mark is persisted.
+
+## Not covered
+Persistent revocation lists, CRL/OCSP and key rotation, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.

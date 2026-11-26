@@ -7,8 +7,12 @@ use quinn::{ClientConfig, Connection, Endpoint, ServerConfig};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
 use sha2::{Digest, Sha256};
+pub mod lifecycle;
+pub mod msp;
+pub mod strict_json;
 pub mod replay;
 use replay::{ReplayLedger, unix_time_ms};
+use lifecycle::{CommandLedger, CommandRecord, Envelope, parse_envelope};
 
 pub const ALPN: &[u8] = b"mpcc/0.1";
 pub const MAX_FRAME_BYTES: usize = HEADER_SIZE + MAX_PAYLOAD;
@@ -56,14 +60,28 @@ pub struct Grant {
     pub target: String,
 }
 
+/// Certificate-bound grants plus a live revocation set. Revocation takes effect
+/// on the next request, including on connections that are already open.
 #[derive(Default)]
-pub struct Capabilities { grants: HashSet<Grant> }
+pub struct Capabilities { grants: HashSet<Grant>, revoked: std::sync::RwLock<HashSet<String>> }
 
 impl Capabilities {
     pub fn new(grants: impl IntoIterator<Item = Grant>) -> Self {
-        Self { grants: grants.into_iter().collect() }
+        Self { grants: grants.into_iter().collect(), revoked: Default::default() }
+    }
+    /// Revoke every capability of a certificate, by SHA-256 fingerprint.
+    pub fn revoke(&self, peer_sha256: &str) {
+        self.revoked.write().unwrap_or_else(|e| e.into_inner()).insert(peer_sha256.to_owned());
+    }
+    /// Fails closed when the certificate has been revoked.
+    pub fn check_not_revoked(&self, peer_sha256: &str) -> io::Result<()> {
+        if self.revoked.read().unwrap_or_else(|e| e.into_inner()).contains(peer_sha256) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "certificate revoked"));
+        }
+        Ok(())
     }
     pub fn authorize(&self, peer_sha256: &str, action: &str, target: &str) -> io::Result<()> {
+        self.check_not_revoked(peer_sha256)?;
         if !matches!(action, "inspect" | "stop") || target.is_empty() ||
             !self.grants.contains(&Grant {
                 certificate_sha256: peer_sha256.to_string(),
@@ -243,6 +261,107 @@ pub async fn handle_replay_protected_action(
     send_frame(connection, &response).await
 }
 
+/// Maximum lifecycle requests carried by one authenticated QUIC connection.
+pub const MAX_REQUESTS_PER_CONNECTION: usize = 32;
+
+/// Application close code sent when a lifecycle request is rejected.
+pub const LIFECYCLE_REJECTED: u32 = 1;
+
+/// Application close code sent after [`MAX_REQUESTS_PER_CONNECTION`] requests.
+pub const LIFECYCLE_REQUEST_LIMIT: u32 = 2;
+
+fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabilities,
+                      ledger: &CommandLedger, now_ms: i64) -> io::Result<CommandRecord> {
+    // A revoked certificate may not submit, observe or cancel anything.
+    policy.check_not_revoked(peer)?;
+    match envelope {
+        Envelope::Submit { command_id, deadline_ms, action, target } => {
+            policy.authorize(peer, &action, &target)?;
+            ledger.submit(peer, &command_id, &action, &target, deadline_ms, now_ms)
+        }
+        Envelope::Status { command_id } => ledger.status(peer, &command_id, now_ms),
+        Envelope::Cancel { command_id } => ledger.cancel(peer, &command_id, now_ms),
+    }
+}
+
+/// Serve authenticated `submit`/`status`/`cancel` requests on one QUIC connection.
+///
+/// Same envelopes, replies and semantics as the Python `LifecycleServer`
+/// (see `docs/spec/mrp-lifecycle-v0.1.md`). Identity comes only from the
+/// verified client certificate. Any rejection closes the connection with
+/// [`LIFECYCLE_REJECTED`] and no reply; the error is returned to the caller.
+/// A peer that closes the connection after at least one request ends the
+/// session with `Ok(n)`, where `n` is the number of answered requests.
+pub async fn handle_lifecycle_connection(
+    connection: &Connection,
+    policy: &Capabilities,
+    ledger: &CommandLedger,
+) -> io::Result<usize> {
+    let result = async {
+        let peer = verified_peer_fingerprint(connection)?;
+        let mut answered = 0;
+        while answered < MAX_REQUESTS_PER_CONNECTION {
+            let request = match receive_frame(connection).await {
+                Ok(frame) => frame,
+                Err(_) if answered > 0 && connection.close_reason().is_some() => return Ok(answered),
+                Err(error) => return Err(error),
+            };
+            if request.kind != 2 { return Err(invalid("ACTION_REQUEST required")); }
+            let envelope = parse_envelope(&request.payload)?;
+            let record = dispatch_lifecycle(&peer, envelope, policy, ledger, unix_time_ms()?)?;
+            send_frame(connection, &Frame {
+                kind: 3, stream_id: request.stream_id, sequence: request.sequence,
+                payload: record.reply_payload(),
+            }).await?;
+            answered += 1;
+        }
+        // Bound reached. Let the peer read the last reply (it closes when done),
+        // then close so no further request is served on this connection.
+        let _ = tokio::time::timeout(IO_TIMEOUT, connection.closed()).await;
+        connection.close(LIFECYCLE_REQUEST_LIMIT.into(), b"request limit");
+        Ok(answered)
+    }.await;
+    if result.is_err() {
+        connection.close(LIFECYCLE_REJECTED.into(), b"rejected");
+    }
+    result
+}
+
+/// Maximum MSP observation frames carried by one QUIC connection.
+pub const MAX_OBSERVATIONS_PER_CONNECTION: usize = 1024;
+
+/// Receive authenticated MSP observations on one QUIC connection.
+///
+/// Identity comes from the verified client certificate; each (certificate,
+/// stream ID) grant may publish one named sensor. No reply is sent, matching
+/// the Python receiver. Any rejected frame closes the connection with
+/// [`LIFECYCLE_REJECTED`] and returns the error; a peer that closes after at
+/// least one frame ends with `Ok(n)`.
+pub async fn handle_observation_connection(
+    connection: &Connection,
+    receiver: &msp::ObservationReceiver,
+) -> io::Result<usize> {
+    let result = async {
+        let peer = verified_peer_fingerprint(connection)?;
+        let mut accepted = 0;
+        while accepted < MAX_OBSERVATIONS_PER_CONNECTION {
+            let frame = match receive_frame(connection).await {
+                Ok(frame) => frame,
+                Err(_) if accepted > 0 && connection.close_reason().is_some() => return Ok(accepted),
+                Err(error) => return Err(error),
+            };
+            receiver.accept(&peer, &frame)?;
+            accepted += 1;
+        }
+        connection.close(LIFECYCLE_REQUEST_LIMIT.into(), b"observation limit");
+        Ok(accepted)
+    }.await;
+    if result.is_err() {
+        connection.close(LIFECYCLE_REJECTED.into(), b"rejected");
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,7 +391,7 @@ mod tests {
     #[test]
     fn transport_is_loopback_only_and_early_data_is_not_exposed() {
         assert_eq!(ALPN, b"mpcc/0.1");
-        assert!(MAX_FRAME_BYTES > HEADER_SIZE);
+        const { assert!(MAX_FRAME_BYTES > HEADER_SIZE) };
         assert_eq!(MAX_FRAME_BYTES, HEADER_SIZE + MAX_PAYLOAD);
     }
     #[test]

@@ -15,8 +15,8 @@ class StreamStatus:
 class SensorStream:
     """Validate one MPCC observation stream with monotonic sequence and timestamp.
 
-    Missing frames are counted but never reconstructed. This in-memory validator
-    does not persist state across restarts or authenticate a sensor.
+    Missing frames are counted but never reconstructed. This validator does not
+    authenticate a sensor; ``ObservationStateStore`` persists its high-water mark.
     """
 
     def __init__(self, stream_id: int, *, max_gap: int = 1024, max_payload: int = 8192):
@@ -60,6 +60,27 @@ class SensorStream:
         self._accepted += 1
         self._gaps += gap
         return observation
+
+    def restore(self, last_sequence: int, last_timestamp_ms: int, accepted: int = 0, gaps: int = 0):
+        """Resume from a persisted high-water mark so a restart cannot reopen old sequences."""
+        if self._last_sequence is not None:
+            raise ValueError("stream already has state")
+        for value, bound in ((last_sequence, 2**64), (last_timestamp_ms, 2**63),
+                             (accepted, 2**63), (gaps, 2**63)):
+            if type(value) is not int or not 0 <= value < bound:
+                raise ValueError("invalid persisted stream state")
+        self._apply(last_sequence, last_timestamp_ms, accepted, gaps)
+
+    def revert(self, previous: StreamStatus):
+        """Undo an accept whose durable persistence failed."""
+        self._apply(previous.last_sequence, previous.last_timestamp_ms,
+                    previous.accepted, previous.gaps)
+
+    def _apply(self, last_sequence, last_timestamp_ms, accepted, gaps):
+        self._last_sequence = last_sequence
+        self._last_timestamp_ms = last_timestamp_ms
+        self._accepted = accepted
+        self._gaps = gaps
 
     @property
     def status(self) -> StreamStatus:

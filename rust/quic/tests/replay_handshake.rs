@@ -51,7 +51,12 @@ async fn replay_denied_after_reconnect_and_server_restart() {
         certificate_sha256: f.fingerprint("client.pem"),
         action: "inspect".into(), target: "sim-room".into()
     }]));
-    let payload = br#"{"command_id":"cmd-1","deadline_ms":4102444800000,"action":{"name":"inspect","target":"sim-room"}}"#;
+    // The ledger rejects deadlines more than five minutes ahead, so use a
+    // fresh deadline inside that window instead of a far-future constant.
+    let deadline_ms = mpcc_quic::replay::unix_time_ms().unwrap() + 240_000;
+    let payload = format!(
+        r#"{{"command_id":"cmd-1","deadline_ms":{deadline_ms},"action":{{"name":"inspect","target":"sim-room"}}}}"#
+    ).into_bytes();
     for iteration in 0..3 {
         // Reopening both server endpoint and database simulates a server restart.
         let ledger = Arc::new(ReplayLedger::open(&path, 100).unwrap());
@@ -80,7 +85,7 @@ async fn replay_denied_after_reconnect_and_server_restart() {
         for attempt in 0..count {
             let conn = connect(&client, addr, "localhost").await.unwrap();
             send_frame(&conn, &Frame { kind: 2, stream_id: 1, sequence: 1,
-                payload: payload.to_vec() }).await.unwrap();
+                payload: payload.clone() }).await.unwrap();
             if iteration == 0 && attempt == 0 {
                 let reply = receive_frame(&conn).await.unwrap();
                 assert_eq!(reply.payload, b"accepted-for-simulation");
@@ -93,7 +98,7 @@ async fn replay_denied_after_reconnect_and_server_restart() {
         let record = ledger.accepted_command(&f.fingerprint("client.pem"), "cmd-1").unwrap().unwrap();
         assert_eq!(record.action, "inspect");
         assert_eq!(record.target, "sim-room");
-        assert_eq!(record.deadline_ms, 4102444800000);
+        assert_eq!(record.deadline_ms, deadline_ms);
         assert!(ledger.accepted_command(&f.fingerprint("outsider.pem"), "cmd-1").unwrap().is_none());
     }
 }

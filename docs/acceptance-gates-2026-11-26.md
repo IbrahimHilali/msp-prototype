@@ -17,3 +17,13 @@ This document records gates, not a percentage-based release claim.
 
 ## Release policy
 No hardware control, no exactly-once execution guarantee, and no production approval until the above gates are independently verified. Simulation-only behavior remains mandatory.
+
+## Gate status after local verification (2026-11-26 evening)
+| Gate | Status |
+|---|---|
+| 1. Runner availability | Diagnosed: account billing block on every run. Needs the account owner. |
+| 2. `verify-ci.sh` in a full checkout | Passing locally, plus `release-check.sh` (release builds, lockfile drift, 3x network repeat). |
+| 3. Negative TLS and QUIC cases | Covered: invalid/untrusted client cert, wrong hostname, untrusted server CA, wrong ALPN, unauthorized action/target, malformed/oversized/trailing frames, duplicate ID, expired and over-long deadlines, clock rollback, restart replay, corrupted SQLite, revocation. |
+| 4. Lifecycle on authenticated connections, reconnect and restore | Covered over mTLS (Python) and QUIC (Rust), including cross-language resume of one ledger file. |
+| 5. Backups, retention, power-loss simulation | Partial: tombstones are never evicted and capacity fails closed; atomic rollback tested. Backup/retention policy and power-loss injection not done. |
+| 6. Independent security review and operational safety controls | Not done. Requires people outside this project. |
