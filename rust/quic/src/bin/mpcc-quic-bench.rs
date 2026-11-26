@@ -9,8 +9,9 @@ use mpcc_quic::lifecycle::{parse_envelope, CommandLedger};
 use mpcc_quic::msp::{parse_observation, ObservationReceiver, ObservationStore, OBSERVATION};
 use mpcc_quic::replay::unix_time_ms;
 use mpcc_quic::{client_config, client_endpoint, connect, handle_lifecycle_connection,
-                handle_observation_connection, listen, receive_frame, send_frame, server_config,
-                Capabilities, Grant, MAX_OBSERVATIONS_PER_CONNECTION, MAX_REQUESTS_PER_CONNECTION};
+                handle_observation_connection, listen, receive_frame, send_frame, send_frames, server_config,
+                Capabilities, Grant, MAX_FRAMES_PER_STREAM, MAX_OBSERVATIONS_PER_CONNECTION,
+                MAX_REQUESTS_PER_CONNECTION};
 use sha2::{Digest, Sha256};
 use std::hint::black_box;
 use std::net::SocketAddr;
@@ -167,10 +168,11 @@ async fn lifecycle(certs: &Certs, quick: bool) {
     server.close(0u8.into(), b"done");
 }
 
-async fn observations(certs: &Certs, quick: bool, durable: bool) {
+/// `batch` frames per QUIC stream (1 = the original one-frame-per-stream pattern).
+async fn observations(certs: &Certs, quick: bool, durable: bool, batch: usize) {
     let peer = certs.fingerprint("client.pem");
     let store = if durable {
-        Some(ObservationStore::open(&certs.p(&format!("msp-{}.sqlite", std::process::id()))).unwrap())
+        Some(ObservationStore::open(&certs.p(&format!("msp-{}-{batch}.sqlite", std::process::id()))).unwrap())
     } else { None };
     let receiver = Arc::new(ObservationReceiver::new([((peer.clone(), 7), "temperature".to_owned())], store).unwrap());
     let endpoint = listen("127.0.0.1:0".parse().unwrap(),
@@ -187,15 +189,24 @@ async fn observations(certs: &Certs, quick: bool, durable: bool) {
     });
     let client = client_endpoint("127.0.0.1:0".parse().unwrap(),
         client_config(&certs.p("client.pem"), &certs.p("client.key"), &certs.p("ca.pem")).unwrap()).unwrap();
-    let total: u64 = match (quick, durable) { (true, _) => 200, (false, true) => 2000, (false, false) => 10_000 };
+    let total: u64 = match (quick, durable, batch) {
+        (true, _, 1) => 100, (false, _, 1) => 400,
+        (true, _, _) => 2000, (false, true, _) => 20_000, (false, false, _) => 100_000,
+    };
     let start = Instant::now();
     let mut seq = 0u64;
     while seq < total {
         let conn = connect(&client, addr, "localhost").await.unwrap();
-        for _ in 0..MAX_OBSERVATIONS_PER_CONNECTION.min((total - seq) as usize) {
-            seq += 1;
-            send_frame(&conn, &Frame { kind: OBSERVATION, stream_id: 7, sequence: seq,
-                                       payload: observation_json(seq as f64, seq as i64) }).await.unwrap();
+        let mut on_connection = 0;
+        while on_connection < MAX_OBSERVATIONS_PER_CONNECTION && seq < total {
+            let n = batch.min(MAX_OBSERVATIONS_PER_CONNECTION - on_connection).min((total - seq) as usize);
+            let frames: Vec<Frame> = (1..=n as u64).map(|i| Frame {
+                kind: OBSERVATION, stream_id: 7, sequence: seq + i,
+                payload: observation_json((seq + i) as f64, (seq + i) as i64) }).collect();
+            if n == 1 { send_frame(&conn, &frames[0]).await.unwrap(); }
+            else { send_frames(&conn, &frames).await.unwrap(); }
+            seq += n as u64;
+            on_connection += n;
         }
         // Wait until the receiver has accepted everything sent on this connection.
         let wait = Instant::now();
@@ -206,9 +217,14 @@ async fn observations(certs: &Certs, quick: bool, durable: bool) {
         conn.close(0u8.into(), b"done");
     }
     let secs = start.elapsed().as_secs_f64();
-    let name = if durable { "quic_observations_durable" } else { "quic_observations_memory" };
+    let name = match (durable, batch) {
+        (false, 1) => "quic_observations_single_frame_streams",
+        (true, 1) => "quic_observations_single_frame_streams_durable",
+        (false, _) => "quic_observations_memory",
+        (true, _) => "quic_observations_durable",
+    };
     println!("{{\"suite\":\"rust-quic\",\"name\":\"{name}\",\"observations\":{total},\
-              \"per_s\":{:.0}}}", total as f64 / secs);
+              \"frames_per_stream\":{batch},\"per_s\":{:.0}}}", total as f64 / secs);
     client.wait_idle().await;
     endpoint.close(0u8.into(), b"done");
 }
@@ -220,6 +236,8 @@ async fn main() {
     parsers(quick);
     ledger(&certs, quick);
     lifecycle(&certs, quick).await;
-    observations(&certs, quick, false).await;
-    observations(&certs, quick, true).await;
+    observations(&certs, quick, false, 1).await;
+    observations(&certs, quick, true, 1).await;
+    observations(&certs, quick, false, MAX_FRAMES_PER_STREAM).await;
+    observations(&certs, quick, true, MAX_FRAMES_PER_STREAM).await;
 }

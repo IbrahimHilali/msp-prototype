@@ -10,14 +10,15 @@ REQUIRED = {
     "rust-codec": {"encode", "decode"},
     "rust-quic": {"parse_observation", "parse_envelope_submit", "ledger_status_advancing_clock",
                   "quic_mtls_handshake", "quic_lifecycle_submit_rtt", "quic_lifecycle_status_rtt",
-                  "quic_observations_memory", "quic_observations_durable"},
+                  "quic_observations_memory", "quic_observations_durable",
+                  "quic_observations_single_frame_streams"},
     "python": {"codec_encode", "codec_decode", "stream_decoder_64b_frames", "observation_parse",
                "parse_envelope_submit", "ledger_status_advancing_clock", "tcp_plain_echo_rtt",
                "mtls_handshake", "mtls_lifecycle_submit_rtt", "mtls_lifecycle_status_rtt",
                "ros2_bridge_command_to_status_rtt", "ros2_bridge_msp_publish",
                "mtls_observations_to_ros2_memory", "mtls_observations_to_ros2_durable"},
 }
-METRICS = ("ns_per_op", "mib_per_s", "p50_us", "p95_us", "p99_us", "per_s", "frames_per_s")
+METRICS = ("ns_per_op", "mib_per_s", "p50_us", "p95_us", "p99_us", "frames_per_stream", "per_s", "frames_per_s")
 
 
 def load(path):
