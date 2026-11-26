@@ -8,6 +8,7 @@ python3 -m physical_protocols.demo
 cargo test --manifest-path rust/Cargo.toml --locked
 cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
 python3 -m unittest discover -s tests -p 'test_rust_differential.py' -v
+python3 -m unittest discover -s tests -p 'test_rust_lifecycle_differential.py' -v
 cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings
 echo "All local MSP CI gates passed."

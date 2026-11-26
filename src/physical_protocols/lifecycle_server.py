@@ -22,7 +22,8 @@ import time
 
 from .authorization import AuthorizationError, CapabilityPolicy
 from .core import ACTION_REQUEST, ACTION_RESULT, Frame, ProtocolError, encode, read_frame
-from .lifecycle_store import CommandLedger, CommandRecord, LifecycleRejected
+from .lifecycle_store import (CommandLedger, CommandRecord, LifecycleRejected,
+                              MAX_ID_LENGTH, MAX_TARGET_LENGTH, _valid_text)
 from .profiles import Action
 from .tls_transport import TransportAuthenticationError, server_context, verified_peer_fingerprint
 
@@ -45,30 +46,54 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _unique_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise EnvelopeRejected("duplicate key")
+        obj[key] = value
+    return obj
+
+
+def _reject_constant(_token):
+    raise EnvelopeRejected("non-finite number")
+
+
 def parse_envelope(payload: bytes) -> dict:
     if len(payload) > MAX_ENVELOPE_BYTES:
         raise EnvelopeRejected("envelope too large")
     try:
-        obj = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        # Duplicate keys are rejected so no two parsers can read one payload differently.
+        # Strict UTF-8 only: json.loads(bytes) would also accept UTF-16/32 and a BOM.
+        obj = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_keys,
+                         parse_constant=_reject_constant)
+    except EnvelopeRejected:
+        raise
+    except (ValueError, RecursionError) as exc:  # includes decode and JSON errors
         raise EnvelopeRejected("malformed envelope") from exc
-    if not isinstance(obj, dict) or obj.get("op") not in _FIELDS or set(obj) != _FIELDS[obj["op"]]:
+    if not isinstance(obj, dict) or not isinstance(obj.get("op"), str) or obj["op"] not in _FIELDS or set(obj) != _FIELDS[obj["op"]]:
         raise EnvelopeRejected("invalid envelope fields")
-    if not isinstance(obj["command_id"], str):
+    if not _valid_text(obj["command_id"], MAX_ID_LENGTH):
         raise EnvelopeRejected("invalid command id")
     if obj["op"] == "submit":
         action = obj["action"]
         deadline = obj["deadline_ms"]
         if not isinstance(action, dict) or set(action) != {"name", "target"}:
             raise EnvelopeRejected("invalid action fields")
-        if type(deadline) is not int:
+        if type(deadline) is not int or not 0 <= deadline < 2**63:
             raise EnvelopeRejected("integer deadline required")
-        try:
-            obj["action"] = Action(**action)
-            obj["action"].serialize()
-        except (TypeError, ValueError) as exc:
-            raise EnvelopeRejected("unsupported action") from exc
+        if action["name"] not in ("inspect", "stop") or not _valid_text(action["target"], MAX_TARGET_LENGTH):
+            raise EnvelopeRejected("unsupported action")
+        obj["action"] = Action(action["name"], action["target"])
     return obj
+
+
+def canonical(envelope: dict) -> list:
+    """Canonical form shared with the Rust parser for differential conformance."""
+    if envelope["op"] == "submit":
+        action = envelope["action"]
+        return ["submit", envelope["command_id"], envelope["deadline_ms"], action.name, action.target]
+    return [envelope["op"], envelope["command_id"]]
 
 
 def reply_payload(record: CommandRecord) -> bytes:

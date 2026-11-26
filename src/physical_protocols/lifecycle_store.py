@@ -21,7 +21,7 @@ import threading
 from .command_lifecycle import CommandState, SimulatedCommand
 
 MAX_COMMAND_LIFETIME_MS = 300_000
-MAX_ID_LENGTH = 128
+MAX_ID_LENGTH = 128  # UTF-8 bytes, like every limit below
 MAX_PEER_LENGTH = 128
 MAX_ACTION_LENGTH = 64
 MAX_TARGET_LENGTH = 256
@@ -50,7 +50,13 @@ class CommandRecord:
 
 
 def _valid_text(value, limit):
-    return isinstance(value, str) and 0 < len(value) <= limit
+    """Non-empty text of at most ``limit`` UTF-8 bytes (same rule as the Rust ledger)."""
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        return len(value.encode("utf-8")) <= limit
+    except UnicodeEncodeError:  # lone surrogates cannot be stored or sent
+        return False
 
 
 def _valid_clock(value):

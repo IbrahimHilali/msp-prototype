@@ -1,0 +1,60 @@
+//! Python/Rust differential helper for the MRP lifecycle (simulation only).
+//!
+//! Usage:
+//!   mpcc-lifecycle parse HEX_PAYLOAD
+//!       stdout: canonical JSON array of the envelope; exit 2 if rejected.
+//!   mpcc-lifecycle ledger DB NOW_MS submit PEER ID ACTION TARGET DEADLINE_MS
+//!   mpcc-lifecycle ledger DB NOW_MS status|cancel PEER ID
+//!   mpcc-lifecycle ledger DB NOW_MS transition PEER ID STATE
+//!       stdout: {"command_id","state"}; exit 2 if rejected, 3 if the ledger is unusable.
+use mpcc_quic::lifecycle::{parse_envelope, CommandLedger, CommandState};
+use std::{io, path::Path, process::exit};
+
+fn hex(input: &str) -> Result<Vec<u8>, String> {
+    if !input.len().is_multiple_of(2) { return Err("odd hex length".into()); }
+    (0..input.len()).step_by(2)
+        .map(|i| u8::from_str_radix(input.get(i..i + 2).ok_or("bad hex")?, 16).map_err(|e| e.to_string()))
+        .collect()
+}
+
+fn fail(code: i32, message: impl std::fmt::Display) -> ! {
+    eprintln!("{message}");
+    exit(code)
+}
+
+fn int(value: &str) -> i64 { value.parse().unwrap_or_else(|_| fail(64, "integer argument required")) }
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["parse", payload] => {
+            let bytes = hex(payload).unwrap_or_else(|e| fail(64, e));
+            match parse_envelope(&bytes) {
+                Ok(envelope) => println!("{}", envelope.canonical()),
+                Err(e) => fail(2, e),
+            }
+        }
+        ["ledger", db, now, rest @ ..] => {
+            let now = int(now);
+            let ledger = CommandLedger::open(Path::new(db), 10_000, now).unwrap_or_else(|e| fail(3, e));
+            let result: io::Result<_> = match rest {
+                ["submit", peer, id, action, target, deadline] =>
+                    ledger.submit(peer, id, action, target, int(deadline), now),
+                ["status", peer, id] => ledger.status(peer, id, now),
+                ["cancel", peer, id] => ledger.cancel(peer, id, now),
+                ["transition", peer, id, state] => {
+                    let next = CommandState::parse(state).unwrap_or_else(|| fail(64, "unknown state"));
+                    ledger.transition(peer, id, next, now)
+                }
+                _ => fail(64, "unknown ledger command"),
+            };
+            match result {
+                Ok(record) => println!("{}", String::from_utf8(record.reply_payload()).unwrap()),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => fail(2, e),
+                Err(e) => fail(3, e),
+            }
+        }
+        _ => fail(64, "usage: mpcc-lifecycle parse HEX | ledger DB NOW_MS OP ..."),
+    }
+}

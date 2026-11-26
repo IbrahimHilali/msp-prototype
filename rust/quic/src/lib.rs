@@ -7,8 +7,10 @@ use quinn::{ClientConfig, Connection, Endpoint, ServerConfig};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
 use sha2::{Digest, Sha256};
+pub mod lifecycle;
 pub mod replay;
 use replay::{ReplayLedger, unix_time_ms};
+use lifecycle::{CommandLedger, CommandRecord, Envelope, parse_envelope};
 
 pub const ALPN: &[u8] = b"mpcc/0.1";
 pub const MAX_FRAME_BYTES: usize = HEADER_SIZE + MAX_PAYLOAD;
@@ -241,6 +243,63 @@ pub async fn handle_replay_protected_action(
         payload: b"accepted-for-simulation".to_vec(),
     };
     send_frame(connection, &response).await
+}
+
+/// Maximum lifecycle requests carried by one authenticated QUIC connection.
+pub const MAX_REQUESTS_PER_CONNECTION: usize = 32;
+
+/// Application close code sent when a lifecycle request is rejected.
+pub const LIFECYCLE_REJECTED: u32 = 1;
+
+fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabilities,
+                      ledger: &CommandLedger, now_ms: i64) -> io::Result<CommandRecord> {
+    match envelope {
+        Envelope::Submit { command_id, deadline_ms, action, target } => {
+            policy.authorize(peer, &action, &target)?;
+            ledger.submit(peer, &command_id, &action, &target, deadline_ms, now_ms)
+        }
+        Envelope::Status { command_id } => ledger.status(peer, &command_id, now_ms),
+        Envelope::Cancel { command_id } => ledger.cancel(peer, &command_id, now_ms),
+    }
+}
+
+/// Serve authenticated `submit`/`status`/`cancel` requests on one QUIC connection.
+///
+/// Same envelopes, replies and semantics as the Python `LifecycleServer`
+/// (see `docs/spec/mrp-lifecycle-v0.1.md`). Identity comes only from the
+/// verified client certificate. Any rejection closes the connection with
+/// [`LIFECYCLE_REJECTED`] and no reply; the error is returned to the caller.
+/// A peer that closes the connection after at least one request ends the
+/// session with `Ok(n)`, where `n` is the number of answered requests.
+pub async fn handle_lifecycle_connection(
+    connection: &Connection,
+    policy: &Capabilities,
+    ledger: &CommandLedger,
+) -> io::Result<usize> {
+    let result = async {
+        let peer = verified_peer_fingerprint(connection)?;
+        let mut answered = 0;
+        while answered < MAX_REQUESTS_PER_CONNECTION {
+            let request = match receive_frame(connection).await {
+                Ok(frame) => frame,
+                Err(_) if answered > 0 && connection.close_reason().is_some() => return Ok(answered),
+                Err(error) => return Err(error),
+            };
+            if request.kind != 2 { return Err(invalid("ACTION_REQUEST required")); }
+            let envelope = parse_envelope(&request.payload)?;
+            let record = dispatch_lifecycle(&peer, envelope, policy, ledger, unix_time_ms()?)?;
+            send_frame(connection, &Frame {
+                kind: 3, stream_id: request.stream_id, sequence: request.sequence,
+                payload: record.reply_payload(),
+            }).await?;
+            answered += 1;
+        }
+        Ok(answered)
+    }.await;
+    if result.is_err() {
+        connection.close(LIFECYCLE_REJECTED.into(), b"rejected");
+    }
+    result
 }
 
 #[cfg(test)]
