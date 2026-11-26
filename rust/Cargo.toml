@@ -1,0 +1,10 @@
+[package]
+name = "mpcc-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Experimental MPCC v0.1 native binary codec"
+
+[lib]
+name = "mpcc_core"
+path = "src/lib.rs"
