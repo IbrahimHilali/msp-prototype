@@ -46,3 +46,11 @@ No secure transport, real actuator control, or comparative performance improveme
 - Three MPCC golden vectors matched Python encoding in a local check; full Python suite, Rust tests, actual mTLS handshake and QUIC **not verified**.
 - This is **not QUIC**, does not implement key rotation/revocation, and must not control real actuators.
 - Next gate: full CI and negative TLS handshake integration tests, then maintained Rust QUIC implementation with authenticated peer identity.
+
+## mTLS integration test checkpoint — 2026-11-26
+
+- Added five disposable-certificate end-to-end TLS/TCP handshake/authorization scenarios in `tests/test_mtls_integration.py`.
+- CI Python job explicitly checks `openssl version` before unittest discovery.
+- Three MPCC golden vectors independently matched Python binary packing (3/3); **not** Rust runtime interoperability.
+- New mTLS tests and full CI **not independently verified passing** in this session.
+- Rust QUIC/TLS 1.3 remains **not implemented**; no secure production deployment or real robot safety claimed.
