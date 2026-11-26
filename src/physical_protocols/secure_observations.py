@@ -3,6 +3,7 @@ import asyncio
 from collections.abc import Mapping
 
 from .authorization import AuthorizationError
+from .credential_store import CredentialRejected, CredentialStore, CredentialStoreCorrupted
 from .core import Frame, read_frame
 from .profiles import Observation
 from .observation_store import ObservationStateStore
@@ -18,14 +19,19 @@ class ObservationReceiver:
     ``ObservationStateStore`` the sequence/timestamp high-water mark survives
     restarts, and an observation becomes latest only after it is persisted.
     The latest sample itself is not persisted. Use on one asyncio loop.
+
+    Grants name the publisher's principal (its first certificate fingerprint).
+    ``credentials`` maps rotated certificates to it and holds revocations; pass
+    a file-backed :class:`CredentialStore` to make them durable.
     """
 
     def __init__(self, grants: Mapping[tuple[str, int], str],
-                 store: ObservationStateStore | None = None):
+                 store: ObservationStateStore | None = None,
+                 credentials: CredentialStore | None = None):
         self._streams = {}
         self._latest = {}
         self._store = store
-        self._revoked = set()
+        self.credentials = credentials if credentials is not None else CredentialStore()
         for (peer, stream_id), sensor in grants.items():
             if not isinstance(sensor, str) or not sensor:
                 raise ValueError("sensor name required")
@@ -42,14 +48,16 @@ class ObservationReceiver:
 
     def revoke(self, peer: str) -> None:
         """Revoke a publisher certificate; takes effect on its next frame."""
-        self._revoked.add(peer)
+        self.credentials.revoke(peer)
 
     def latest(self, peer: str, stream_id: int) -> Observation | None:
         return self._latest.get((peer, stream_id))
 
     def _accept(self, peer: str, frame: Frame):
-        if peer in self._revoked:
-            raise AuthorizationError("certificate revoked")
+        try:
+            peer = self.credentials.resolve(peer)  # stream state belongs to the principal
+        except (CredentialRejected, CredentialStoreCorrupted) as exc:
+            raise AuthorizationError("certificate revoked") from exc
         key = (peer, frame.stream_id)
         grant = self._streams.get(key)
         if grant is None:
@@ -81,10 +89,11 @@ class ObservationReceiver:
             except (OSError, asyncio.TimeoutError):
                 pass
 
-    async def serve(self, host: str, port: int, certfile: str, keyfile: str, cafile: str):
+    async def serve(self, host: str, port: int, certfile: str = None, keyfile: str = None,
+                    cafile: str = None, *, tls=None):
         if host not in ("127.0.0.1", "::1", "localhost"):
             raise ValueError("experimental server restricted to loopback")
         return await asyncio.start_server(
-            self._handle, host, port, ssl=server_context(certfile, keyfile, cafile),
+            self._handle, host, port, ssl=tls or server_context(certfile, keyfile, cafile),
             ssl_handshake_timeout=5, limit=64 * 1024,
         )

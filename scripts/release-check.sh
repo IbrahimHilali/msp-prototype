@@ -26,6 +26,7 @@ echo "== repeat network tests x${repeats}"
 for i in $(seq 1 "$repeats"); do
   cargo test --quiet --locked --manifest-path rust/quic/Cargo.toml --tests
   python3 -m unittest discover -s tests -p 'test_mtls_*.py'
+  python3 -m unittest discover -s tests -p 'test_credential_rotation.py'
 done
 
 echo "Release gate passed: CI gates, release builds, lockfiles, ${repeats}x network repeat."

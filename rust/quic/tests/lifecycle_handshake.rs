@@ -183,7 +183,7 @@ async fn revocation_applies_to_open_connections_and_all_operations() {
     send_frame(&conn, &Frame { kind: 2, stream_id: 1, sequence: 1, payload: serde_json::to_vec(&submit("r")).unwrap() })
         .await.unwrap();
     assert_eq!(receive_frame(&conn).await.unwrap().kind, 3);
-    policy.revoke(&peer);
+    policy.revoke(&peer).unwrap();
     // Same, still-open connection: the next request is refused and the connection closed.
     send_frame(&conn, &Frame { kind: 2, stream_id: 1, sequence: 2,
         payload: serde_json::to_vec(&op("status", "r")).unwrap() }).await.unwrap();
