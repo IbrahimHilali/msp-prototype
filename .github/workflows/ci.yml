@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --manifest-path rust/Cargo.toml --locked
+      - run: cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
   interoperability:
     runs-on: ubuntu-latest
     steps:
@@ -37,5 +38,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: openssl version
-      - run: cargo test --manifest-path rust/quic/Cargo.toml --all-targets -- --nocapture
+      - run: cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets -- --nocapture
       - run: cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings

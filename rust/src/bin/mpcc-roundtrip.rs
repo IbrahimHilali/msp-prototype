@@ -4,7 +4,7 @@ use mpcc_core::{decode, encode};
 use std::fmt::Write;
 
 fn hex_to_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
-    if hex.len() % 2 != 0 { return Err("odd hex length"); }
+    if !hex.len().is_multiple_of(2) { return Err("odd hex length"); }
     let mut out = Vec::with_capacity(hex.len() / 2);
     for pair in hex.as_bytes().chunks_exact(2) {
         let s = std::str::from_utf8(pair).map_err(|_| "invalid utf8")?;

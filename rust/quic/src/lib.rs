@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn transport_is_loopback_only_and_early_data_is_not_exposed() {
         assert_eq!(ALPN, b"mpcc/0.1");
-        assert!(MAX_FRAME_BYTES > HEADER_SIZE);
+        const { assert!(MAX_FRAME_BYTES > HEADER_SIZE) };
         assert_eq!(MAX_FRAME_BYTES, HEADER_SIZE + MAX_PAYLOAD);
     }
     #[test]
