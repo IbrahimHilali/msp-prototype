@@ -117,3 +117,61 @@ mod tests {
         assert_eq!(encode(&frame).unwrap(), b"MPCC\x01\x02\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\xff\x00\x00\x00\x02\x00\xff");
     }
 }
+
+
+#[cfg(test)]
+mod security_regression_tests {
+    use super::*;
+
+    fn frame() -> Frame {
+        Frame { kind: 1, stream_id: 7, sequence: 42, payload: vec![1, 2, 3] }
+    }
+
+    #[test]
+    fn rejects_all_unsupported_kinds_on_encode_and_decode() {
+        for kind in [0u8, 5, 127, 255] {
+            let mut input = frame();
+            input.kind = kind;
+            assert_eq!(encode(&input), Err(CodecError::UnsupportedKind));
+            let mut wire = encode(&frame()).unwrap();
+            wire[5] = kind;
+            assert_eq!(decode(&wire), Err(CodecError::UnsupportedKind));
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_declared_length_without_allocating_payload() {
+        let mut wire = encode(&frame()).unwrap();
+        wire[18..22].copy_from_slice(&((MAX_PAYLOAD as u32) + 1).to_be_bytes());
+        assert_eq!(decode(&wire), Err(CodecError::Oversized));
+    }
+
+    #[test]
+    fn rejects_trailing_bytes_and_truncated_payload() {
+        let wire = encode(&frame()).unwrap();
+        let mut extended = wire.clone();
+        extended.push(0);
+        assert_eq!(decode(&extended), Err(CodecError::LengthMismatch));
+        assert_eq!(decode(&wire[..wire.len() - 1]), Err(CodecError::LengthMismatch));
+    }
+
+    #[test]
+    fn rejects_wrong_version_and_corrupted_magic() {
+        let mut wire = encode(&frame()).unwrap();
+        wire[4] = VERSION.wrapping_add(1);
+        assert_eq!(decode(&wire), Err(CodecError::UnsupportedVersion));
+        wire[4] = VERSION;
+        wire[3] ^= 1;
+        assert_eq!(decode(&wire), Err(CodecError::InvalidMagic));
+    }
+
+    #[test]
+    fn accepts_maximum_payload_and_rejects_one_byte_over() {
+        let mut input = frame();
+        input.payload = vec![0xA5; MAX_PAYLOAD];
+        let wire = encode(&input).unwrap();
+        assert_eq!(decode(&wire).unwrap(), input);
+        input.payload.push(0);
+        assert_eq!(encode(&input), Err(CodecError::Oversized));
+    }
+}
