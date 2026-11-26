@@ -35,6 +35,9 @@ impl ReplayLedger {
         if capacity <= 0 { return Err(invalid("capacity must be positive")); }
         let db = Connection::open(path).map_err(database)?;
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
+        if !crate::storage::harden(&db).map_err(database)? {
+            return Err(io::Error::other("replay ledger durability settings refused"));
+        }
         db.execute_batch(
             "PRAGMA foreign_keys = ON;
             CREATE TABLE IF NOT EXISTS replay_claims (

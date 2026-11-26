@@ -11,6 +11,7 @@ pub mod lifecycle;
 pub mod msp;
 pub mod strict_json;
 pub mod replay;
+pub mod storage;
 use replay::{ReplayLedger, unix_time_ms};
 use lifecycle::{CommandLedger, CommandRecord, Envelope, parse_envelope};
 

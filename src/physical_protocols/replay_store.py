@@ -4,6 +4,7 @@ Not a substitute for robot-side idempotent execution or independent safety.
 """
 import sqlite3
 import threading
+from .storage import harden
 
 class ReplayRejected(ValueError):
     pass
@@ -16,6 +17,7 @@ class ReplayLedger:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self._db.execute("PRAGMA busy_timeout=5000")
+        harden(self._db)
         self._db.execute("CREATE TABLE IF NOT EXISTS commands ("
                          "peer TEXT NOT NULL, command_id TEXT NOT NULL,"
                          "deadline_ms INTEGER NOT NULL, PRIMARY KEY(peer, command_id))")

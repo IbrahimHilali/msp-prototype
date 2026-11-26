@@ -2,7 +2,7 @@
 # Reproduce CI gates locally. Stop on the first failing command.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-python3 -m pip install -e .
+python3 -m pip install -e '.[test]'
 python3 -m unittest discover -s tests -v
 python3 -m physical_protocols.demo
 cargo test --manifest-path rust/Cargo.toml --locked
@@ -12,4 +12,6 @@ python3 -m unittest discover -s tests -p 'test_rust_lifecycle_differential.py' -
 python3 -m unittest discover -s tests -p 'test_differential_fuzz.py' -v
 cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path rust/fuzz/Cargo.toml --locked
+cargo clippy --manifest-path rust/fuzz/Cargo.toml --all-targets --locked -- -D warnings
 echo "All local MSP CI gates passed."

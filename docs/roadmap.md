@@ -13,11 +13,11 @@
 | I6 | Capability authorization, replay/duplicate protection, key lifecycle | Certificate-bound grants, live revocation, durable tombstoned replay ledger, clock-rollback guard. Key rotation and CRL/OCSP not implemented |
 | I7 | MSP schema/time/quality and bounded end-to-end flow control | Strict observation schema, durable per-certificate sequence/timestamp high-water over mTLS and QUIC. Quality fields and flow control not implemented |
 | I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Durable submit/status/cancel over mTLS and QUIC with restart recovery, shared ledger format. Hardware safety supervision not implemented |
-| I9 | Fuzzing, fault injection, conformance, independent validation | Seeded differential mutation fuzzing and shared conformance fixtures. Coverage-guided fuzzing and independent validation not done |
+| I9 | Fuzzing, fault injection, conformance, independent validation | Coverage-guided fuzzing (7 cargo-fuzz targets, 4 atheris harnesses, Hypothesis properties), corpora replayed through Python and Rust, power-loss and process-crash injection on the durable ledger ([fault injection](security/fault-injection.md)). Independent validation not done |
 | I10 | Reproducible Rust/intrinsics/assembly and middleware benchmarks | Not implemented |
 | I11 | Optional ROS 2 adapter and hardware-in-loop | Not implemented |
 
-Verification: `bash scripts/release-check.sh` (all CI gates, release builds, lockfile drift, repeated network tests). GitHub Actions is blocked by an account billing limit, so hosted CI has not executed these gates.
+Verification: `bash scripts/release-check.sh` (all CI gates, release builds, lockfile drift, repeated network tests, power-loss injection and a short fuzzing run when nightly + cargo-fuzz are installed). Longer fuzzing: `bash scripts/fuzz.sh SECONDS`. GitHub Actions is blocked by an account billing limit, so hosted CI has not executed these gates.
 
 ## Priority order
 1. Verify Rust build, CI and Python/Rust golden vectors.
