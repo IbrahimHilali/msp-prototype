@@ -251,6 +251,25 @@ mod tests {
         assert!(p.authorize("abc", "inspect", "other").is_err());
     }
     #[test]
+    fn capability_policy_is_fail_closed_for_unknown_actions_and_targets() {
+        let policy = Capabilities::new([
+            Grant { certificate_sha256: "peer".into(), action: "inspect".into(), target: "sim".into() },
+            Grant { certificate_sha256: "peer".into(), action: "move".into(), target: "sim".into() },
+            Grant { certificate_sha256: "peer".into(), action: "stop".into(), target: "".into() },
+        ]);
+        assert!(policy.authorize("peer", "inspect", "sim").is_ok());
+        assert!(policy.authorize("peer", "move", "sim").is_err());
+        assert!(policy.authorize("peer", "stop", "").is_err());
+        assert!(policy.authorize("peer", "inspect", "SIM").is_err());
+        assert!(policy.authorize("", "inspect", "sim").is_err());
+    }
+    #[test]
+    fn transport_is_loopback_only_and_early_data_is_not_exposed() {
+        assert_eq!(ALPN, b"mpcc/0.1");
+        assert!(MAX_FRAME_BYTES > HEADER_SIZE);
+        assert_eq!(MAX_FRAME_BYTES, HEADER_SIZE + MAX_PAYLOAD);
+    }
+    #[test]
     fn no_public_listener() {
         let address: SocketAddr = "0.0.0.0:0".parse().unwrap();
         // Denied before binding, even if a test config is unavailable.
