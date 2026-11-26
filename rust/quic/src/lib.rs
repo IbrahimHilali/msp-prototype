@@ -118,12 +118,18 @@ pub fn listen(address: SocketAddr, config: ServerConfig) -> io::Result<Endpoint>
 }
 
 pub fn client_endpoint(bind: SocketAddr, config: ClientConfig) -> io::Result<Endpoint> {
+    if !bind.ip().is_loopback() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "experimental client must bind to loopback"));
+    }
     let mut endpoint = Endpoint::client(bind)?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
 }
 
 pub async fn connect(endpoint: &Endpoint, remote: SocketAddr, hostname: &str) -> io::Result<Connection> {
+    if !remote.ip().is_loopback() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "experimental remote must use loopback"));
+    }
     let connecting = endpoint.connect(remote, hostname).map_err(invalid)?;
     tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting).await
         .map_err(invalid)?.map_err(invalid)
@@ -274,5 +280,21 @@ mod tests {
         let address: SocketAddr = "0.0.0.0:0".parse().unwrap();
         // Denied before binding, even if a test config is unavailable.
         assert!(!address.ip().is_loopback());
+    }
+}
+
+#[cfg(test)]
+mod loopback_boundary_tests {
+    use super::*;
+    #[test]
+    fn rejects_public_and_unspecified_addresses() {
+        for address in ["0.0.0.0:443", "192.0.2.1:443", "[::]:443", "[2001:db8::1]:443"] {
+            let addr: SocketAddr = address.parse().unwrap();
+            assert!(!addr.ip().is_loopback());
+        }
+        for address in ["127.0.0.1:443", "[::1]:443"] {
+            let addr: SocketAddr = address.parse().unwrap();
+            assert!(addr.ip().is_loopback());
+        }
     }
 }
