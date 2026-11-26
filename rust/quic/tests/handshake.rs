@@ -111,6 +111,37 @@ async fn wrong_hostname_and_untrusted_server_ca_rejected() {
 }
 
 #[tokio::test]
+async fn unknown_action_and_target_denied() {
+    let c = Certs::new();
+    let server = server(&c);
+    let address = server.local_addr().unwrap();
+    let policy = Capabilities::new([Grant {
+        certificate_sha256: c.fingerprint("client.pem"),
+        action: "inspect".into(), target: "sim-room".into(),
+    }]);
+    let task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let incoming = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await.unwrap().unwrap();
+            let conn = incoming.await.unwrap();
+            assert!(handle_simulated_action(&conn, &policy).await.is_err());
+        }
+    });
+    let endpoint = client(&c, "client", "ca");
+    for payload in [
+        br#"{"name":"stop","target":"sim-room"}"#.as_slice(),
+        br#"{"name":"inspect","target":"other-room"}"#.as_slice(),
+    ] {
+        let conn = connect(&endpoint, address, "localhost").await.unwrap();
+        send_frame(&conn, &Frame { kind: 2, stream_id: 1, sequence: 1,
+            payload: payload.to_vec() }).await.unwrap();
+        assert!(receive_frame(&conn).await.is_err());
+        conn.close(0u8.into(), b"done");
+    }
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn untrusted_client_ca_rejected() {
     let c = Certs::new();
     let server = server(&c);
