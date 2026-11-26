@@ -1,6 +1,6 @@
 //! Real localhost QUIC/TLS 1.3 handshake and capability rejection tests.
 //! Requires OpenSSL CLI for disposable test certificates.
-use std::{fs, net::SocketAddr, path::{Path, PathBuf}, process::Command, time::Duration};
+use std::{fs, net::SocketAddr, path::PathBuf, process::Command, time::Duration};
 use mpcc_core::Frame;
 use mpcc_quic::{client_config, client_endpoint, connect, handle_simulated_action, listen,
                 receive_frame, send_frame, server_config, Capabilities, Grant};
