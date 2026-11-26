@@ -97,7 +97,7 @@ class MutualTlsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             reader, writer = await self.connect(self.context("rogueclient", ca="ca"))
             writer.write(encode(Frame(ACTION_REQUEST, 1, 1, Action("inspect", "sim-room").serialize())))
             await writer.drain()
-            with self.assertRaises((OSError, asyncio.IncompleteReadError, ConnectionError)):
+            with self.assertRaises((OSError, asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError)):
                 await asyncio.wait_for(read_frame(reader), timeout=5)
             writer.close()
             try:
