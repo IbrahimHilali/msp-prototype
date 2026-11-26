@@ -83,3 +83,20 @@ class ReplayTlsIntegrationTests(unittest.IsolatedAsyncioTestCase):
                                   self.policy, replay=self.ledger)
         self.port = self.server.sockets[0].getsockname()[1]
         self.assertIsNone(await self.request("client", "cmd-3", future))
+
+    async def test_authenticated_lifecycle_acceptance_only(self):
+        from physical_protocols.command_lifecycle import CommandState
+        self.server.close()
+        await self.server.wait_closed()
+        lifecycle = {}
+        self.server = await serve("127.0.0.1", 0, str(self.root / "server.pem"),
+                                  str(self.root / "server.key"), str(self.root / "ca.pem"),
+                                  self.policy, replay=self.ledger, lifecycle=lifecycle)
+        self.port = self.server.sockets[0].getsockname()[1]
+        result = await self.request("client", "lifecycle-1", 4102444800000)
+        self.assertEqual(result[0], ACTION_RESULT)
+        self.assertEqual(len(lifecycle), 1)
+        command = next(iter(lifecycle.values()))
+        self.assertEqual(command.state, CommandState.ACCEPTED)
+        self.assertIsNone(await self.request("client", "lifecycle-1", 4102444800000))
+        self.assertEqual(len(lifecycle), 1)
