@@ -58,8 +58,8 @@ impl ReplayLedger {
         tx.execute("INSERT INTO replay_clock(singleton, last_seen_ms) VALUES (1, ?1) \
                     ON CONFLICT(singleton) DO UPDATE SET last_seen_ms = excluded.last_seen_ms",
                     params![now_ms]).map_err(database)?;
-        tx.execute("DELETE FROM replay_claims WHERE deadline_ms <= ?1", params![now_ms])
-            .map_err(database)?;
+        // Retain expired IDs as tombstones. Automatic deletion would allow
+        // a previously accepted ID to be replayed with a new deadline.
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM replay_claims", [], |row| row.get(0))
             .map_err(database)?;
         if count >= self.capacity {
@@ -130,6 +130,23 @@ mod tests {
         // The failed transaction rolls back the high-water mark update.
         assert!(ledger.claim("peer", "two", 5000, 2000).is_err());
         drop(ledger);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn expired_id_cannot_be_reused_with_fresh_deadline() {
+        let path = std::env::temp_dir().join(format!("mpcc-tombstone-{}-{}.sqlite",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        {
+            let ledger = ReplayLedger::open(&path, 2).unwrap();
+            ledger.claim("peer", "stable-id", 2000, 1000).unwrap();
+        }
+        {
+            let ledger = ReplayLedger::open(&path, 2).unwrap();
+            assert!(ledger.claim("peer", "stable-id", 4000, 3000).is_err());
+            ledger.claim("peer", "fresh-id", 4000, 3000).unwrap();
+            assert!(ledger.claim("peer", "third-id", 5000, 3000).is_err());
+        }
         let _ = std::fs::remove_file(path);
     }
     #[test]
