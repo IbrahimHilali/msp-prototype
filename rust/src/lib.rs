@@ -108,12 +108,12 @@ mod tests {
     #[test]
     fn shared_vector_empty() {
         let frame = Frame { kind: 4, stream_id: 0, sequence: 0, payload: vec![] };
-        assert_eq!(encode(&frame).unwrap(), b"MPCC\\x01\\x04\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00");
+        assert_eq!(encode(&frame).unwrap(), b"MPCC\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     }
 
     #[test]
     fn shared_vector_two_bytes() {
         let frame = Frame { kind: 2, stream_id: 1, sequence: 255, payload: vec![0, 255] };
-        assert_eq!(encode(&frame).unwrap(), b"MPCC\\x01\\x02\\x00\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\xff\\x00\\x00\\x00\\x02\\x00\\xff");
+        assert_eq!(encode(&frame).unwrap(), b"MPCC\x01\x02\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\xff\x00\x00\x00\x02\x00\xff");
     }
 }
