@@ -20,3 +20,15 @@ cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings
 
 ## Verification and limitations
 **The crate has been pushed but has not yet been compiled or exercised in a real QUIC handshake in this session.** The CI job is configured but its result has not been observed. Real QUIC integration tests, negative untrusted-peer/hostname/capability tests, Rust/Python transport interoperability, and replay-safe command envelopes remain outstanding. The existing SQLite replay ledger belongs to the separate Python TLS/TCP reference and is **not wired into Rust QUIC**. No physical actuation, production deployment, revocation, key rotation, hard real-time guarantees or independent safety supervisor.
+
+## QUIC handshake acceptance tests (added 2026-11-26)
+
+`rust/quic/tests/handshake.rs` generates disposable OpenSSL CAs and leaf certificates, then exercises Quinn loopback connections for:
+
+1. Authorized certificate fingerprint + exact grant -> simulated MPCC response.
+2. CA-trusted client without a grant -> no application response.
+3. Wrong server DNS hostname -> handshake rejection.
+4. Untrusted server CA -> handshake rejection.
+5. Untrusted client CA -> no application response.
+
+The `quic` CI job now runs these tests with `--nocapture`. **Compilation and runtime results have not been observed.** Local execution is blocked by absent Cargo and no access to Rust distribution servers. This gate remains open until successful CI logs are inspected; code presence is not test evidence.
