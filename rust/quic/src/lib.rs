@@ -7,6 +7,8 @@ use quinn::{ClientConfig, Connection, Endpoint, ServerConfig};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
 use sha2::{Digest, Sha256};
+pub mod replay;
+use replay::{ReplayLedger, unix_time_ms};
 
 pub const ALPN: &[u8] = b"mpcc/0.1";
 pub const MAX_FRAME_BYTES: usize = HEADER_SIZE + MAX_PAYLOAD;
@@ -193,6 +195,44 @@ pub async fn handle_simulated_action(
     let response = Frame {
         kind: 3, stream_id: request.stream_id, sequence: request.sequence,
         payload: b"simulated-only".to_vec(),
+    };
+    send_frame(connection, &response).await
+}
+
+/// Strict, durable replay-protected simulated action admission.
+/// The caller must reuse the same ledger file across QUIC reconnects and restarts.
+/// This path has no hardware access and never promises exactly-once execution.
+pub async fn handle_replay_protected_action(
+    connection: &Connection,
+    policy: &Capabilities,
+    ledger: &ReplayLedger,
+) -> io::Result<()> {
+    let peer = verified_peer_fingerprint(connection)?;
+    let request = receive_frame(connection).await?;
+    if request.kind != 2 || request.payload.len() > 8192 {
+        return Err(invalid("invalid command frame"));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&request.payload).map_err(invalid)?;
+    let obj = value.as_object().ok_or_else(|| invalid("command object required"))?;
+    if obj.len() != 3 || !obj.contains_key("command_id")
+        || !obj.contains_key("deadline_ms") || !obj.contains_key("action") {
+        return Err(invalid("unexpected command fields"));
+    }
+    let command_id = obj["command_id"].as_str().ok_or_else(|| invalid("command_id required"))?;
+    let deadline_ms = obj["deadline_ms"].as_i64().ok_or_else(|| invalid("integer deadline required"))?;
+    let action = obj["action"].as_object().ok_or_else(|| invalid("action object required"))?;
+    if action.len() != 2 || !action.contains_key("name") || !action.contains_key("target") {
+        return Err(invalid("unexpected action fields"));
+    }
+    let name = action["name"].as_str().ok_or_else(|| invalid("action name required"))?;
+    let target = action["target"].as_str().ok_or_else(|| invalid("action target required"))?;
+    policy.authorize(&peer, name, target)?;
+    // Commit the claim before sending any acknowledgement. A lost response
+    // leaves the command claimed; callers must not infer it was executed.
+    ledger.claim(&peer, command_id, deadline_ms, unix_time_ms()?)?;
+    let response = Frame {
+        kind: 3, stream_id: request.stream_id, sequence: request.sequence,
+        payload: b"accepted-for-simulation".to_vec(),
     };
     send_frame(connection, &response).await
 }
