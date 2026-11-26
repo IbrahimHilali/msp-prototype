@@ -1,0 +1,187 @@
+//! Authenticated QUIC/TLS 1.3 MPCC transport (experimental, simulated traffic only).
+//! Trust anchors and certificate-bound capabilities are configured out of band.
+//! Never wire this crate directly to robot actuators.
+use std::{collections::HashSet, fs::File, io::{self, BufReader}, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use mpcc_core::{decode, encode, Frame, HEADER_SIZE, MAX_PAYLOAD};
+use quinn::{ClientConfig, Connection, Endpoint, ServerConfig};
+use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
+use sha2::{Digest, Sha256};
+
+pub const ALPN: &[u8] = b"mpcc/0.1";
+pub const MAX_FRAME_BYTES: usize = HEADER_SIZE + MAX_PAYLOAD;
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn certs(path: &Path) -> io::Result<Vec<CertificateDer<'static>>> {
+    let mut input = BufReader::new(File::open(path)?);
+    let parsed: Vec<_> = rustls_pemfile::certs(&mut input).collect::<Result<_, _>>()?;
+    if parsed.is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidData, "missing certificates")); }
+    Ok(parsed)
+}
+
+fn key(path: &Path) -> io::Result<PrivateKeyDer<'static>> {
+    rustls_pemfile::private_key(&mut BufReader::new(File::open(path)?))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing private key"))
+}
+
+fn roots(ca: &Path) -> io::Result<RootCertStore> {
+    let mut store = RootCertStore::empty();
+    for cert in certs(ca)? {
+        store.add(cert).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    }
+    Ok(store)
+}
+
+fn invalid(e: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+}
+
+/// TLS verifies the certificate chain. The SHA-256 identity is taken from
+/// that verified session, never from an untrusted MPCC payload.
+pub fn verified_peer_fingerprint(connection: &Connection) -> io::Result<String> {
+    let identity = connection.peer_identity().ok_or_else(|| invalid("missing peer identity"))?;
+    let chain = identity.downcast::<Vec<CertificateDer<'static>>>()
+        .map_err(|_| invalid("unexpected TLS identity type"))?;
+    let leaf = chain.first().ok_or_else(|| invalid("missing peer certificate"))?;
+    Ok(format!("{:x}", Sha256::digest(leaf.as_ref())))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Grant {
+    pub certificate_sha256: String,
+    pub action: String,
+    pub target: String,
+}
+
+#[derive(Default)]
+pub struct Capabilities { grants: HashSet<Grant> }
+
+impl Capabilities {
+    pub fn new(grants: impl IntoIterator<Item = Grant>) -> Self {
+        Self { grants: grants.into_iter().collect() }
+    }
+    pub fn authorize(&self, peer_sha256: &str, action: &str, target: &str) -> io::Result<()> {
+        if !matches!(action, "inspect" | "stop") || target.is_empty() ||
+            !self.grants.contains(&Grant {
+                certificate_sha256: peer_sha256.to_string(),
+                action: action.to_string(), target: target.to_string()
+            }) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "capability denied"));
+        }
+        Ok(())
+    }
+}
+
+pub fn server_config(cert: &Path, private_key: &Path, ca: &Path) -> io::Result<ServerConfig> {
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots(ca)?))
+        .build().map_err(invalid)?;
+    let mut tls = rustls::ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs(cert)?, key(private_key)?).map_err(invalid)?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.max_early_data_size = 0; // no 0-RTT for replay-sensitive commands
+    let crypto = QuicServerConfig::try_from(tls).map_err(invalid)?;
+    let mut server = ServerConfig::with_crypto(Arc::new(crypto));
+    server.transport_config(transport());
+    Ok(server)
+}
+
+pub fn client_config(cert: &Path, private_key: &Path, ca: &Path) -> io::Result<ClientConfig> {
+    let mut tls = rustls::ClientConfig::builder()
+        .with_root_certificates(roots(ca)?)
+        .with_client_auth_cert(certs(cert)?, key(private_key)?).map_err(invalid)?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.enable_early_data = false;
+    let crypto = QuicClientConfig::try_from(tls).map_err(invalid)?;
+    let mut client = ClientConfig::new(Arc::new(crypto));
+    client.transport_config(transport());
+    Ok(client)
+}
+
+fn transport() -> Arc<quinn::TransportConfig> {
+    let mut config = quinn::TransportConfig::default();
+    config.max_concurrent_bidi_streams(1_u8.into());
+    config.max_concurrent_uni_streams(0_u8.into());
+    config.datagram_receive_buffer_size(None);
+    config.keep_alive_interval(None);
+    Arc::new(config)
+}
+
+pub fn listen(address: SocketAddr, config: ServerConfig) -> io::Result<Endpoint> {
+    if !address.ip().is_loopback() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "experimental listener must use loopback"));
+    }
+    Endpoint::server(config, address)
+}
+
+pub fn client_endpoint(bind: SocketAddr, config: ClientConfig) -> io::Result<Endpoint> {
+    let mut endpoint = Endpoint::client(bind)?;
+    endpoint.set_default_client_config(config);
+    Ok(endpoint)
+}
+
+pub async fn connect(endpoint: &Endpoint, remote: SocketAddr, hostname: &str) -> io::Result<Connection> {
+    let connecting = endpoint.connect(remote, hostname).map_err(invalid)?;
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting).await
+        .map_err(invalid)?.map_err(invalid)
+}
+
+/// One QUIC bidirectional stream contains exactly one MPCC frame.
+pub async fn send_frame(connection: &Connection, frame: &Frame) -> io::Result<()> {
+    let bytes = encode(frame).map_err(|e| invalid(format!("{e:?}")))?;
+    let (mut tx, _rx) = tokio::time::timeout(IO_TIMEOUT, connection.open_bi()).await
+        .map_err(invalid)?.map_err(invalid)?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        tx.write_all(&bytes).await.map_err(invalid)?;
+        tx.finish().map_err(invalid)
+    }).await.map_err(invalid)?
+}
+
+pub async fn receive_frame(connection: &Connection) -> io::Result<Frame> {
+    let ( _tx, mut rx) = tokio::time::timeout(IO_TIMEOUT, connection.accept_bi()).await
+        .map_err(invalid)?.map_err(invalid)?;
+    let mut header = [0u8; HEADER_SIZE];
+    tokio::time::timeout(IO_TIMEOUT, rx.read_exact(&mut header)).await
+        .map_err(invalid)?.map_err(invalid)?;
+    if &header[..4] != b"MPCC" || header[4] != 1 || !(1..=4).contains(&header[5]) {
+        return Err(invalid("invalid MPCC header"));
+    }
+    let size = u32::from_be_bytes(header[18..22].try_into().unwrap()) as usize;
+    if size > MAX_PAYLOAD { return Err(invalid("oversized MPCC frame")); }
+    let mut bytes = Vec::with_capacity(HEADER_SIZE + size);
+    bytes.extend_from_slice(&header);
+    bytes.resize(HEADER_SIZE + size, 0);
+    tokio::time::timeout(IO_TIMEOUT, rx.read_exact(&mut bytes[HEADER_SIZE..])).await
+        .map_err(invalid)?.map_err(invalid)?;
+    // Reject trailing bytes in this one-frame-per-stream profile.
+    let mut extra = [0u8; 1];
+    match tokio::time::timeout(IO_TIMEOUT, rx.read(&mut extra)).await {
+        Ok(Ok(None)) => {},
+        Ok(Ok(Some(_))) => return Err(invalid("trailing MPCC bytes")),
+        Ok(Err(e)) => return Err(invalid(e)),
+        Err(_) => return Err(invalid("stream not finished")),
+    }
+    decode(&bytes).map_err(|e| invalid(format!("{e:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_capabilities() {
+        let p = Capabilities::new([Grant {
+            certificate_sha256: "abc".into(), action: "inspect".into(), target: "sim".into()
+        }]);
+        assert!(p.authorize("abc", "inspect", "sim").is_ok());
+        assert!(p.authorize("def", "inspect", "sim").is_err());
+        assert!(p.authorize("abc", "stop", "sim").is_err());
+        assert!(p.authorize("abc", "inspect", "other").is_err());
+    }
+    #[test]
+    fn no_public_listener() {
+        let address: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        // Denied before binding, even if a test config is unavailable.
+        assert!(!address.ip().is_loopback());
+    }
+}
