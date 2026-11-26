@@ -152,6 +152,41 @@ class RustLifecycleDifferentialTests(unittest.TestCase):
                             ledger.close()
                     self.assertEqual(outcomes[0], outcomes[1])
 
+    # -- shared MSP stream store --------------------------------------------
+    def test_msp_high_water_is_shared_across_languages(self):
+        from physical_protocols.core import OBSERVATION, Frame
+        from physical_protocols.observation_store import ObservationStateStore
+        from physical_protocols.profiles import Observation
+        from physical_protocols.secure_observations import ObservationReceiver
+
+        def payload(value, ts):
+            return Observation("temperature", value, "Cel", ts).serialize()
+
+        store = ObservationStateStore(self.db)
+        receiver = ObservationReceiver({(PEER, 7): "temperature"}, store=store)
+        receiver._accept(PEER, Frame(OBSERVATION, 7, 2**64 - 10, payload(20.0, 1000)))
+        store.close()
+
+        def rust_msp(*args):
+            result = self.rust("msp", self.db, PEER, 7, *args)
+            return result.returncode, (json.loads(result.stdout) if result.returncode == 0 else None)
+
+        self.assertEqual(rust_msp()[1]["last_sequence"], 2**64 - 10)
+        self.assertEqual(rust_msp(2**64 - 10, payload(21.0, 1001).hex())[0], 2)   # replay
+        self.assertEqual(rust_msp(2**64 - 9, payload(21.0, 999).hex())[0], 2)     # time regression
+        code, status = rust_msp(2**64 - 7, payload(21.0, 1001).hex())
+        self.assertEqual((code, status["accepted"], status["gaps"]), (0, 2, 2))
+
+        store = ObservationStateStore(self.db)
+        receiver = ObservationReceiver({(PEER, 7): "temperature"}, store=store)
+        self.assertEqual(receiver.status(PEER, 7).last_sequence, 2**64 - 7)
+        with self.assertRaises(ValueError):
+            receiver._accept(PEER, Frame(OBSERVATION, 7, 2**64 - 7, payload(1.0, 2000)))
+        receiver._accept(PEER, Frame(OBSERVATION, 7, 2**64 - 1, payload(1.0, 2000)))
+        store.close()
+        self.assertEqual(rust_msp()[1], {"accepted": 3, "gaps": 7, "last_sequence": 2**64 - 1,
+                                         "last_timestamp_ms": 2000})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ import unittest
 
 from physical_protocols.core import ProtocolError, decode, encode
 from physical_protocols.lifecycle_server import EnvelopeRejected, canonical, parse_envelope
+from physical_protocols.profiles import Observation
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FRAME_CASES = 4000
@@ -95,6 +96,36 @@ class DifferentialFuzzTests(unittest.TestCase):
             except EnvelopeRejected:
                 python = None
             self.assertEqual(python, json.loads(rust_line), data)
+        self.assertGreater(accepted, 30)
+
+    def test_observation_parser_agrees_on_mutated_payloads(self):
+        rng = random.Random(0x4D5350)
+        corpus = [
+            b'{"sensor":"temperature","value":21.5,"unit":"Cel","timestamp_ms":1795724677867}',
+            b'{"timestamp_ms":0,"unit":"%","value":-0,"sensor":"h"}',
+            b'{"sensor":"s","value":1e308,"unit":"u","timestamp_ms":9223372036854775807}',
+            b'{"sensor":"s","value":5e-324,"unit":"u","timestamp_ms":1}',
+            b'{"sensor":"s","value":0.1,"unit":"u","timestamp_ms":1}',
+            b'{"sensor":"s","value":18446744073709551616,"unit":"u","timestamp_ms":1}',
+            b'{"sensor":"\u00e9","value":3,"unit":"\u00b0C","timestamp_ms":2}',
+            b'{"sensor":"s","value":true,"unit":"u","timestamp_ms":1}',
+            b'{"sensor":"s","value":1,"unit":"u","timestamp_ms":1.5}',
+            b'{"sensor":"s","value":1,"unit":"' + b"u" * 33 + b'","timestamp_ms":1}',
+        ]
+        inputs = [mutate(rng, rng.choice(corpus)) for _ in range(ENVELOPE_CASES)] + corpus
+        rust = run_batch([self.lifecycle, "observation-stdin"], [b.hex() for b in inputs])
+        accepted = 0
+        for data, rust_line in zip(inputs, rust):
+            try:
+                o = Observation.parse(data)
+                python = [o.sensor, float(o.value), o.unit, o.timestamp_ms]
+                accepted += 1
+            except (ValueError, TypeError, RecursionError):
+                python = None
+            rust_value = json.loads(rust_line)
+            if rust_value is not None:
+                rust_value[1] = float(rust_value[1])
+            self.assertEqual(python, rust_value, data)
         self.assertGreater(accepted, 30)
 
 
