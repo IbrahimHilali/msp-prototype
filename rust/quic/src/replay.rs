@@ -92,9 +92,12 @@ impl ReplayLedger {
 
     fn record_claim(&self, peer: &str, command_id: &str, deadline_ms: i64, now_ms: i64,
                     action: Option<(&str, &str)>) -> io::Result<()> {
-        if peer.is_empty() || command_id.is_empty() || command_id.len() > 128
+        if peer.is_empty() || peer.len() > 128 || command_id.is_empty() || command_id.len() > 128
             || deadline_ms <= now_ms || now_ms < 0
-            || deadline_ms.saturating_sub(now_ms) > 300_000 {
+            || deadline_ms.saturating_sub(now_ms) > 300_000
+            || action.is_some_and(|(name, target)| {
+                name.is_empty() || name.len() > 64 || target.is_empty() || target.len() > 256
+            }) {
             return Err(invalid("invalid or expired command"));
         }
         let mut db = self.db.lock().map_err(|_| io::Error::other("replay mutex poisoned"))?;
@@ -336,5 +339,20 @@ mod deadline_policy_tests {
         let ledger = ReplayLedger::open(Path::new(":memory:"), 2).unwrap();
         assert!(ledger.claim("peer", "too-long", 300_002, 1).is_err());
         ledger.claim("peer", "bounded", 300_001, 1).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bounded_input_tests {
+    use super::*;
+    #[test]
+    fn rejects_oversized_peer_and_action_metadata_before_transaction() {
+        let ledger = ReplayLedger::open(Path::new(":memory:"), 1).unwrap();
+        assert!(ledger.claim(&"p".repeat(129), "id", 5000, 1000).is_err());
+        assert!(ledger.accept_simulated_command("peer", "id", 5000, 1000, "", "sim").is_err());
+        assert!(ledger.accept_simulated_command("peer", "id", 5000, 1000, "inspect", "").is_err());
+        assert!(ledger.accept_simulated_command("peer", "id", 5000, 1000, &"a".repeat(65), "sim").is_err());
+        assert!(ledger.accept_simulated_command("peer", "id", 5000, 1000, "inspect", &"t".repeat(257)).is_err());
+        ledger.accept_simulated_command("peer", "id", 5000, 1000, "inspect", "sim").unwrap();
     }
 }
