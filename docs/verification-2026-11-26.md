@@ -18,3 +18,11 @@ The smoke test exposed an uncaught handler exception for denied capabilities. `s
 
 ## Next gate
 Run GitHub Actions on the updated commit, fix any failures, then implement authenticated QUIC with mature Rust dependencies and explicit certificate identity binding.
+
+## Subsequent replay gate checkpoint
+
+- Added `tests/test_mtls_replay_integration.py` for real TLS simulated command admission, duplicate/expired/unauthorized rejection and restart persistence.
+- Added explicit `cargo --version` check to the dedicated differential interoperability CI job.
+- A local reconstruction of the SQLite replay ledger was exercised with Python: duplicate rejection, restart persistence, per-peer namespace, bounded capacity and expiry cleanup **passed**. This is not the full committed test suite.
+- The new end-to-end integration test and Rust CI remain **unverified**. The GitHub connector workflow-run lookup for a prior commit returned no runs; that endpoint filters to pull-request-triggered runs and cannot establish the status of push-triggered CI.
+- QUIC/TLS 1.3 transport remains **not implemented**.
