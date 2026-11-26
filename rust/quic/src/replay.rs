@@ -150,6 +150,20 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
     #[test]
+    fn independent_database_connections_cannot_claim_same_id() {
+        let path = std::env::temp_dir().join(format!("mpcc-multiprocess-{}-{}.sqlite",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let a = ReplayLedger::open(&path, 10).unwrap();
+        let b = ReplayLedger::open(&path, 10).unwrap();
+        a.claim("same-peer", "same-id", 5000, 1000).unwrap();
+        assert!(b.claim("same-peer", "same-id", 6000, 1001).is_err());
+        b.claim("different-peer", "same-id", 6000, 1001).unwrap();
+        drop(a);
+        drop(b);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
     fn concurrent_duplicate_only_one_claim() {
         let path = std::env::temp_dir().join(format!("mpcc-concurrent-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
