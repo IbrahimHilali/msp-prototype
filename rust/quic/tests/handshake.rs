@@ -63,12 +63,12 @@ async fn authorized_action_roundtrip_and_denied_capability() {
     let allowed = Capabilities::new([Grant { certificate_sha256: c.fingerprint("client.pem"),
         action: "inspect".into(), target: "sim-room".into() }]);
     let task = tokio::spawn(async move {
-        for _ in 0..2 {
+        for _ in 0..3 {
             let incoming = tokio::time::timeout(Duration::from_secs(5), server.accept()).await
                 .unwrap().unwrap();
             let connection = incoming.await.unwrap();
             let result = handle_simulated_action(&connection, &allowed).await;
-            // First authorized, second unauthorized (different certificate).
+            // First authorized; second unauthorized; third malformed payload.
             if result.is_err() { assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied); }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -85,6 +85,11 @@ async fn authorized_action_roundtrip_and_denied_capability() {
     let connection = connect(&outsider, address, "localhost").await.unwrap();
     send_frame(&connection, &Frame { kind: 2, stream_id: 1, sequence: 1,
         payload: br#"{"name":"inspect","target":"sim-room"}"#.to_vec() }).await.unwrap();
+    assert!(receive_frame(&connection).await.is_err());
+    let malformed = client(&c, "client", "ca");
+    let connection = connect(&malformed, address, "localhost").await.unwrap();
+    send_frame(&connection, &Frame { kind: 2, stream_id: 1, sequence: 2,
+        payload: br#"{\"name\":\"inspect\",\"target\":\"sim-room\",\"subject\":\"spoof\"}"#.to_vec() }).await.unwrap();
     assert!(receive_frame(&connection).await.is_err());
     task.await.unwrap();
 }
