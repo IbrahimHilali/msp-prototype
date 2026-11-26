@@ -38,3 +38,11 @@ Research reference: [ADR-R002](https://github.com/IbrahimHilali/model-sensor-pro
 - Remaining R5 gate: durable command lifecycle, cancellation, independent hardware safety supervision.
 
 No secure transport, real actuator control, or comparative performance improvement is claimed.
+
+## Transport checkpoint — 2026-11-26
+
+- Added TLS 1.3-only mutual certificate contexts and SHA-256 certificate-fingerprint capability binding (Python reference).
+- Added loopback-only TLS/TCP simulated action server and identity unit tests.
+- Three MPCC golden vectors matched Python encoding in a local check; full Python suite, Rust tests, actual mTLS handshake and QUIC **not verified**.
+- This is **not QUIC**, does not implement key rotation/revocation, and must not control real actuators.
+- Next gate: full CI and negative TLS handshake integration tests, then maintained Rust QUIC implementation with authenticated peer identity.
