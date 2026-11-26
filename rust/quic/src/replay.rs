@@ -105,7 +105,13 @@ impl ReplayLedger {
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM replay_claims", [], |row| row.get(0))
             .map_err(database)?;
         if count >= self.capacity {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "replay ledger full"));
+            // Preserve tombstones and distinguish a duplicate from exhausted capacity.
+            let existing: Option<i64> = tx.query_row(
+                "SELECT 1 FROM replay_claims WHERE peer = ?1 AND command_id = ?2",
+                params![peer, command_id], |row| row.get(0)
+            ).optional().map_err(database)?;
+            let reason = if existing.is_some() { "duplicate command" } else { "replay ledger full" };
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
         }
         match tx.execute(
             "INSERT INTO replay_claims (peer, command_id, deadline_ms) VALUES (?1, ?2, ?3)",
@@ -244,5 +250,19 @@ mod tests {
         assert_eq!(handles.into_iter().map(|h| h.join().unwrap()).filter(|claimed| *claimed).count(), 1);
         drop(ledger);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod admission_boundary_tests {
+    use super::*;
+    #[test]
+    fn duplicate_remains_distinct_when_ledger_is_full() {
+        let ledger = ReplayLedger::open(Path::new(":memory:"), 1).unwrap();
+        ledger.claim("peer", "original", 5000, 1000).unwrap();
+        let duplicate = ledger.claim("peer", "original", 6000, 1001).unwrap_err();
+        assert!(duplicate.to_string().contains("duplicate command"));
+        let full = ledger.claim("peer", "new", 6000, 1001).unwrap_err();
+        assert!(full.to_string().contains("replay ledger full"));
     }
 }
