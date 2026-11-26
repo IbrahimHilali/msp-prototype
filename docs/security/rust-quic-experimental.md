@@ -38,3 +38,15 @@ The `quic` CI job now runs these tests with `--nocapture`. **Compilation and run
 A static review found a Rust integration-test compile blocker: a local variable named `client` shadowed the `client(...)` helper function. This was corrected in commit `a604d98`. Additional negative tests now reject payload-supplied identity fields and action/target capability escalation. These are source-level fixes only; no Cargo compilation evidence is available.
 
 **Required gate:** the `quic` GitHub Actions job must complete successfully, including actual QUIC handshake tests and Clippy. Any failures must be repaired and rerun. The QUIC server currently handles simple simulated actions only; Python SQLite replay protection has **not** been ported or integrated.
+
+## Durable QUIC replay admission (2026-11-26)
+
+New Rust `rust/quic/src/replay.rs` uses a bounded SQLite ledger with `BEGIN IMMEDIATE` transactions and a `(peer certificate SHA-256, command_id)` unique key. The `handle_replay_protected_action` endpoint accepts exactly:
+
+```json
+{"command_id":"cmd-1","deadline_ms":4102444800000,"action":{"name":"inspect","target":"sim-room"}}
+```
+
+The deadline is milliseconds since the Unix epoch. Caller-supplied identity fields and unknown envelope fields are rejected. TLS identity and exact capability are verified **before** a replay claim is persisted; a successful claim is committed **before** the simulated acknowledgement. The old `handle_simulated_action` path remains available for compatibility and **does not provide replay protection**. Do not expose that legacy handler as a production command interface.
+
+Tests: `rust/quic/src/replay.rs` includes persistence, duplicate, expiry, capacity and concurrency tests; `rust/quic/tests/replay_handshake.rs` exercises duplicate rejection across reconnects and reopening the server and ledger. **All newly committed Rust tests are unverified: Cargo is unavailable in this session.** No exactly-once action guarantee, cancellation, distributed replay ledger, wall-clock rollback defense, audit log, certificate revocation, or robot safety enforcement. SQLite durability is dependent on the filesystem and its configuration; this is a local prototype only.
