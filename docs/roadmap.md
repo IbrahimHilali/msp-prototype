@@ -54,3 +54,12 @@ No secure transport, real actuator control, or comparative performance improveme
 - Three MPCC golden vectors independently matched Python binary packing (3/3); **not** Rust runtime interoperability.
 - New mTLS tests and full CI **not independently verified passing** in this session.
 - Rust QUIC/TLS 1.3 remains **not implemented**; no secure production deployment or real robot safety claimed.
+
+## Differential conformance checkpoint — 2026-11-26
+
+- Added Rust `mpcc-roundtrip` executable and Python differential tests with shared valid/invalid fixtures and deterministic generated frames.
+- Added dedicated Rust+Python GitHub Actions interoperability job.
+- Added deterministic Python parser robustness suite (roundtrip, malformed header, truncation, trailing bytes).
+- **Local evidence:** three golden vectors matched Python `struct.pack` (3/3).
+- **Not verified:** Rust compilation, GitHub Actions outcome, complete Python test suite, TLS integration test pass, coverage-guided fuzzing.
+- **Still missing:** authenticated Rust QUIC, replay-safe durable command lifecycle, production key lifecycle, independent hardware safety, benchmarks.
