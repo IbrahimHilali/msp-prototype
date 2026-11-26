@@ -229,7 +229,7 @@ pub async fn handle_replay_protected_action(
     policy.authorize(&peer, name, target)?;
     // Commit the claim before sending any acknowledgement. A lost response
     // leaves the command claimed; callers must not infer it was executed.
-    ledger.claim(&peer, command_id, deadline_ms, unix_time_ms()?)?;
+    ledger.accept_simulated_command(&peer, command_id, deadline_ms, unix_time_ms()?, name, target)?;
     let response = Frame {
         kind: 3, stream_id: request.stream_id, sequence: request.sequence,
         payload: b"accepted-for-simulation".to_vec(),

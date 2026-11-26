@@ -30,7 +30,7 @@ class SensorStream:
         self._accepted = 0
         self._gaps = 0
 
-    def accept(self, frame: Frame) -> Observation:
+    def accept(self, frame: Frame, *, expected_sensor: str | None = None) -> Observation:
         if frame.kind != OBSERVATION or frame.stream_id != self.stream_id:
             raise ProtocolError("unexpected stream or message kind")
         if len(frame.payload) > self.max_payload:
@@ -47,8 +47,10 @@ class SensorStream:
             gap = 0
         try:
             observation = Observation.parse(frame.payload)
-        except (TypeError, ValueError, KeyError, UnicodeError) as exc:
+        except (TypeError, ValueError, KeyError, OverflowError, RecursionError) as exc:
             raise ProtocolError("invalid observation payload") from exc
+        if expected_sensor is not None and observation.sensor != expected_sensor:
+            raise ProtocolError("unexpected sensor for stream")
         if type(observation.timestamp_ms) is not int:
             raise ProtocolError("timestamp must be integer milliseconds")
         if self._last_timestamp_ms is not None and observation.timestamp_ms < self._last_timestamp_ms:

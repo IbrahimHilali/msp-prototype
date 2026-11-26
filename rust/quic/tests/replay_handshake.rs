@@ -61,13 +61,17 @@ async fn replay_denied_after_reconnect_and_server_restart() {
         let p = Arc::clone(&policy);
         let l = Arc::clone(&ledger);
         let task = tokio::spawn(async move {
-            for _ in 0..if iteration == 0 { 2 } else { 1 } {
+            for attempt in 0..if iteration == 0 { 2 } else { 1 } {
                 let incoming = tokio::time::timeout(std::time::Duration::from_secs(5),
                     server.accept()).await.unwrap().unwrap();
                 let conn = incoming.await.unwrap();
                 let result = handle_replay_protected_action(&conn, &p, &l).await;
-                if iteration == 0 && result.is_ok() { continue; }
-                assert!(result.is_err(), "duplicate must be denied");
+                if iteration == 0 && attempt == 0 {
+                    result.unwrap();
+                    tokio::time::timeout(std::time::Duration::from_secs(5), conn.closed()).await.unwrap();
+                } else {
+                    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+                }
             }
         });
         let client = client_endpoint("127.0.0.1:0".parse().unwrap(),
@@ -86,6 +90,11 @@ async fn replay_denied_after_reconnect_and_server_restart() {
             conn.close(0u8.into(), b"done");
         }
         task.await.unwrap();
+        let record = ledger.accepted_command(&f.fingerprint("client.pem"), "cmd-1").unwrap().unwrap();
+        assert_eq!(record.action, "inspect");
+        assert_eq!(record.target, "sim-room");
+        assert_eq!(record.deadline_ms, 4102444800000);
+        assert!(ledger.accepted_command(&f.fingerprint("outsider.pem"), "cmd-1").unwrap().is_none());
     }
 }
 

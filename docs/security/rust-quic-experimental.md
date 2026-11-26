@@ -18,6 +18,14 @@ cargo test --manifest-path rust/quic/Cargo.toml --all-targets
 cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings
 ```
 
+## Current admission behavior
+
+The replay-protected QUIC handler records the authenticated peer, command ID, authorized action and target, deadline and acceptance time before replying. The metadata and replay claim share one SQLite transaction. A failed metadata write rolls back the claim and clock update. The local `ReplayLedger::accepted_command` lookup returns the accepted record after reopening the database. Older replay-only claims continue to deny duplicates and return no action metadata. Acceptance is the only lifecycle stage recorded by this handler.
+
+The separate Python `ObservationReceiver` accepts one observation per loopback mTLS/TCP connection. Configure its grants as `{(client_certificate_sha256, stream_id): sensor_name}`. Read the latest accepted observation with `receiver.latest(peer, stream_id)`. A receiver retains sequence and timestamp checks across reconnects. Restarting it clears observation state. This endpoint sends no application acknowledgement.
+
+## Earlier implementation and verification notes
+
 ## Verification and limitations
 **The crate has been pushed but has not yet been compiled or exercised in a real QUIC handshake in this session.** The CI job is configured but its result has not been observed. Real QUIC integration tests, negative untrusted-peer/hostname/capability tests, Rust/Python transport interoperability, and replay-safe command envelopes remain outstanding. The existing SQLite replay ledger belongs to the separate Python TLS/TCP reference and is **not wired into Rust QUIC**. No physical actuation, production deployment, revocation, key rotation, hard real-time guarantees or independent safety supervisor.
 

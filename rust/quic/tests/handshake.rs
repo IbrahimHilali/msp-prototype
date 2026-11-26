@@ -63,14 +63,20 @@ async fn authorized_action_roundtrip_and_denied_capability() {
     let allowed = Capabilities::new([Grant { certificate_sha256: c.fingerprint("client.pem"),
         action: "inspect".into(), target: "sim-room".into() }]);
     let task = tokio::spawn(async move {
-        for _ in 0..3 {
+        for attempt in 0..3 {
             let incoming = tokio::time::timeout(Duration::from_secs(5), server.accept()).await
                 .unwrap().unwrap();
             let connection = incoming.await.unwrap();
             let result = handle_simulated_action(&connection, &allowed).await;
-            // First authorized; second unauthorized; third malformed payload.
-            if result.is_err() { assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied); }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            match attempt {
+                0 => {
+                    result.unwrap();
+                    // Keep the server connection alive until the client reads its response.
+                    tokio::time::timeout(Duration::from_secs(5), connection.closed()).await.unwrap();
+                }
+                1 => assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied),
+                _ => assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData),
+            }
         }
     });
     let authorized_endpoint = client(&c, "client", "ca");
@@ -89,7 +95,7 @@ async fn authorized_action_roundtrip_and_denied_capability() {
     let malformed = client(&c, "client", "ca");
     let connection = connect(&malformed, address, "localhost").await.unwrap();
     send_frame(&connection, &Frame { kind: 2, stream_id: 1, sequence: 2,
-        payload: br#"{\"name\":\"inspect\",\"target\":\"sim-room\",\"subject\":\"spoof\"}"#.to_vec() }).await.unwrap();
+        payload: br#"{"name":"inspect","target":"sim-room","subject":"spoof"}"#.to_vec() }).await.unwrap();
     assert!(receive_frame(&connection).await.is_err());
     task.await.unwrap();
 }
@@ -146,10 +152,11 @@ async fn untrusted_client_ca_rejected() {
     let c = Certs::new();
     let server = server(&c);
     let address = server.local_addr().unwrap();
-    let _acceptor = tokio::spawn(async move {
-        while let Some(incoming) = server.accept().await {
-            let _ = incoming.await;
-        }
+    let acceptor = tokio::spawn(async move {
+        let incoming = tokio::time::timeout(Duration::from_secs(5), server.accept())
+            .await.unwrap().unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), incoming.accept().unwrap())
+            .await.unwrap().is_err());
     });
     let rogue = client(&c, "rogueclient", "ca");
     match connect(&rogue, address, "localhost").await {
@@ -162,4 +169,5 @@ async fn untrusted_client_ca_rejected() {
             }
         }
     }
+    acceptor.await.unwrap();
 }

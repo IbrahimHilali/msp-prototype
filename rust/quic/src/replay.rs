@@ -15,6 +15,15 @@ pub fn unix_time_ms() -> io::Result<i64> {
     i64::try_from(millis).map_err(|_| invalid("clock overflow"))
 }
 
+/// Durable metadata for a command admitted for simulation.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AcceptedCommand {
+    pub action: String,
+    pub target: String,
+    pub deadline_ms: i64,
+    pub accepted_at_ms: i64,
+}
+
 /// The mutex serializes claims made through this instance. SQLite's IMMEDIATE
 /// transaction and UNIQUE constraint also serialize across independent processes.
 pub struct ReplayLedger {
@@ -27,11 +36,21 @@ impl ReplayLedger {
         let db = Connection::open(path).map_err(database)?;
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS replay_claims (
+            "PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS replay_claims (
                 peer TEXT NOT NULL,
                 command_id TEXT NOT NULL,
                 deadline_ms INTEGER NOT NULL,
                 PRIMARY KEY (peer, command_id)
+            );
+            CREATE TABLE IF NOT EXISTS accepted_commands (
+                peer TEXT NOT NULL,
+                command_id TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL,
+                accepted_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (peer, command_id),
+                FOREIGN KEY (peer, command_id) REFERENCES replay_claims(peer, command_id)
             );
             CREATE TABLE IF NOT EXISTS replay_clock (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -43,6 +62,29 @@ impl ReplayLedger {
 
     /// A duplicate, expired command, full ledger, or database failure is denied.
     pub fn claim(&self, peer: &str, command_id: &str, deadline_ms: i64, now_ms: i64) -> io::Result<()> {
+        self.record_claim(peer, command_id, deadline_ms, now_ms, None)
+    }
+
+    pub fn accept_simulated_command(&self, peer: &str, command_id: &str, deadline_ms: i64,
+                                    now_ms: i64, action: &str, target: &str) -> io::Result<()> {
+        self.record_claim(peer, command_id, deadline_ms, now_ms, Some((action, target)))
+    }
+
+    /// Historical replay-only rows carry no authenticated action metadata.
+    pub fn accepted_command(&self, peer: &str, command_id: &str) -> io::Result<Option<AcceptedCommand>> {
+        let db = self.db.lock().map_err(|_| io::Error::other("replay mutex poisoned"))?;
+        db.query_row(
+            "SELECT action, target, deadline_ms, accepted_at_ms
+             FROM accepted_commands JOIN replay_claims USING (peer, command_id)
+             WHERE peer = ?1 AND command_id = ?2", params![peer, command_id], |row| {
+                 Ok(AcceptedCommand { action: row.get(0)?, target: row.get(1)?,
+                     deadline_ms: row.get(2)?, accepted_at_ms: row.get(3)? })
+             }
+        ).optional().map_err(database)
+    }
+
+    fn record_claim(&self, peer: &str, command_id: &str, deadline_ms: i64, now_ms: i64,
+                    action: Option<(&str, &str)>) -> io::Result<()> {
         if peer.is_empty() || command_id.is_empty() || command_id.len() > 128
             || deadline_ms <= now_ms || now_ms < 0 {
             return Err(invalid("invalid or expired command"));
@@ -69,7 +111,16 @@ impl ReplayLedger {
             "INSERT INTO replay_claims (peer, command_id, deadline_ms) VALUES (?1, ?2, ?3)",
             params![peer, command_id, deadline_ms]
         ) {
-            Ok(_) => tx.commit().map_err(database),
+            Ok(_) => {
+                if let Some((action, target)) = action {
+                    tx.execute(
+                        "INSERT INTO accepted_commands (peer, command_id, action, target, accepted_at_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![peer, command_id, action, target, now_ms]
+                    ).map_err(database)?;
+                }
+                tx.commit().map_err(database)
+            },
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == ErrorCode::ConstraintViolation =>
             {
@@ -84,6 +135,24 @@ impl ReplayLedger {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[test]
+    fn accepted_metadata_is_atomic_with_replay_admission() {
+        let ledger = ReplayLedger::open(Path::new(":memory:"), 3).unwrap();
+        ledger.claim("peer", "historical", 500, 1).unwrap();
+        assert!(ledger.accepted_command("peer", "historical").unwrap().is_none());
+        assert!(ledger.accept_simulated_command("peer", "historical", 500, 2, "inspect", "sim").is_err());
+
+        ledger.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail_record BEFORE INSERT ON accepted_commands
+             BEGIN SELECT RAISE(ABORT, 'write failed'); END;"
+        ).unwrap();
+        assert!(ledger.accept_simulated_command("peer", "new", 500, 10, "inspect", "sim").is_err());
+        ledger.db.lock().unwrap().execute_batch("DROP TRIGGER fail_record").unwrap();
+        ledger.accept_simulated_command("peer", "new", 500, 2, "inspect", "sim").unwrap();
+        let record = ledger.accepted_command("peer", "new").unwrap().unwrap();
+        assert_eq!(record.accepted_at_ms, 2);
+        assert_eq!(record.action, "inspect");
+    }
     #[test]
     fn restart_duplicate_and_expiry() {
         let path = std::env::temp_dir().join(format!("mpcc-replay-{}.sqlite", std::process::id()));
@@ -172,7 +241,7 @@ mod tests {
             let ledger = Arc::clone(&ledger);
             std::thread::spawn(move || ledger.claim("peer", "same", 2000, 1000).is_ok())
         }).collect();
-        assert_eq!(handles.into_iter().filter(|h| h.join().unwrap()).count(), 1);
+        assert_eq!(handles.into_iter().map(|h| h.join().unwrap()).filter(|claimed| *claimed).count(), 1);
         drop(ledger);
         let _ = std::fs::remove_file(path);
     }
