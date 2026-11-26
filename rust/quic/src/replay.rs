@@ -103,6 +103,36 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
     #[test]
+    fn rollback_denied_across_restart() {
+        let path = std::env::temp_dir().join(format!("mpcc-clock-{}-{}.sqlite",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        {
+            let ledger = ReplayLedger::open(&path, 10).unwrap();
+            ledger.claim("peer", "first", 5000, 2000).unwrap();
+            assert!(ledger.claim("peer", "rollback", 5000, 1999).is_err());
+        }
+        {
+            let ledger = ReplayLedger::open(&path, 10).unwrap();
+            assert!(ledger.claim("peer", "rollback-after-restart", 5000, 1999).is_err());
+            ledger.claim("peer", "forward", 5000, 2001).unwrap();
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
+    fn failed_claim_does_not_advance_clock() {
+        let path = std::env::temp_dir().join(format!("mpcc-failed-clock-{}-{}.sqlite",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let ledger = ReplayLedger::open(&path, 1).unwrap();
+        ledger.claim("peer", "one", 5000, 1000).unwrap();
+        assert!(ledger.claim("peer", "two", 5000, 3000).is_err());
+        // The failed transaction rolls back the high-water mark update.
+        assert!(ledger.claim("peer", "two", 5000, 2000).is_err());
+        drop(ledger);
+        let _ = std::fs::remove_file(path);
+    }
+    #[test]
     fn concurrent_duplicate_only_one_claim() {
         let path = std::env::temp_dir().join(format!("mpcc-concurrent-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
