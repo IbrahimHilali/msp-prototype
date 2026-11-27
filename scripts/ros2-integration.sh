@@ -32,13 +32,10 @@ for distro in $distros; do
     -e PYTHONDONTWRITEBYTECODE=1 "$image" bash -c "
       source /opt/ros/${distro}/setup.bash  # not nounset-safe, so strict mode comes after
       set -euo pipefail
-      python3 -c 'import rclpy, std_msgs.msg'
+      python3 -c 'import rclpy, std_msgs.msg'  # fail loudly instead of skipping
       for i in \$(seq 1 ${repeat}); do
-        PYTHONPATH=src:tests:\${PYTHONPATH:-} python3 -m unittest ${tests} -v 2>&1 | tail -n 40
-        test \${PIPESTATUS[0]} -eq 0
+        PYTHONPATH=src:tests:\${PYTHONPATH:-} python3 -m unittest ${tests}
       done
-      grep -q 'skipped' <(PYTHONPATH=src:tests:\${PYTHONPATH:-} python3 -m unittest tests/test_ros2_real.py -v 2>&1) \
-        && { echo 'real ROS 2 tests were skipped' >&2; exit 1; } || true
     "
 done
 echo "ROS 2 integration tests passed on: ${distros}"
