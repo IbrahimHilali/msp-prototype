@@ -180,9 +180,50 @@ pub async fn send_frame(connection: &Connection, frame: &Frame) -> io::Result<()
 pub async fn receive_frame(connection: &Connection) -> io::Result<Frame> {
     let ( _tx, mut rx) = tokio::time::timeout(IO_TIMEOUT, connection.accept_bi()).await
         .map_err(invalid)?.map_err(invalid)?;
-    let mut header = [0u8; HEADER_SIZE];
-    tokio::time::timeout(IO_TIMEOUT, rx.read_exact(&mut header)).await
+    let frame = read_stream_frame(&mut rx).await?.ok_or_else(|| invalid("empty MPCC stream"))?;
+    // Reject trailing bytes in this one-frame-per-stream profile.
+    match read_stream_frame(&mut rx).await {
+        Ok(None) => Ok(frame),
+        _ => Err(invalid("trailing MPCC bytes")),
+    }
+}
+
+/// Maximum MSP observation frames one client may batch on a single QUIC stream.
+pub const MAX_FRAMES_PER_STREAM: usize = 256;
+
+/// Send up to [`MAX_FRAMES_PER_STREAM`] frames back to back on one stream.
+///
+/// Used for MSP observation batches: frames on one stream are delivered in
+/// order, and the receiver still validates every frame's grant, sequence and
+/// timestamp individually. Lifecycle requests keep one frame per stream.
+pub async fn send_frames(connection: &Connection, frames: &[Frame]) -> io::Result<()> {
+    if frames.is_empty() || frames.len() > MAX_FRAMES_PER_STREAM {
+        return Err(invalid("batch must hold 1..=MAX_FRAMES_PER_STREAM frames"));
+    }
+    let mut bytes = Vec::new();
+    for frame in frames {
+        bytes.extend(encode(frame).map_err(|e| invalid(format!("{e:?}")))?);
+    }
+    let (mut tx, _rx) = tokio::time::timeout(IO_TIMEOUT, connection.open_bi()).await
         .map_err(invalid)?.map_err(invalid)?;
+    tokio::time::timeout(IO_TIMEOUT, async {
+        tx.write_all(&bytes).await.map_err(invalid)?;
+        tx.finish().map_err(invalid)
+    }).await.map_err(invalid)?
+}
+
+/// Read the next MPCC frame from a stream; `Ok(None)` on a clean finish at a frame boundary.
+async fn read_stream_frame(rx: &mut quinn::RecvStream) -> io::Result<Option<Frame>> {
+    let mut header = [0u8; HEADER_SIZE];
+    let mut filled = 0;
+    while filled < HEADER_SIZE {
+        match tokio::time::timeout(IO_TIMEOUT, rx.read(&mut header[filled..])).await
+            .map_err(invalid)?.map_err(invalid)? {
+            None if filled == 0 => return Ok(None),
+            None => return Err(invalid("truncated MPCC header")),
+            Some(n) => filled += n,
+        }
+    }
     if &header[..4] != b"MPCC" || header[4] != 1 || !(1..=4).contains(&header[5]) {
         return Err(invalid("invalid MPCC header"));
     }
@@ -193,15 +234,7 @@ pub async fn receive_frame(connection: &Connection) -> io::Result<Frame> {
     bytes.resize(HEADER_SIZE + size, 0);
     tokio::time::timeout(IO_TIMEOUT, rx.read_exact(&mut bytes[HEADER_SIZE..])).await
         .map_err(invalid)?.map_err(invalid)?;
-    // Reject trailing bytes in this one-frame-per-stream profile.
-    let mut extra = [0u8; 1];
-    match tokio::time::timeout(IO_TIMEOUT, rx.read(&mut extra)).await {
-        Ok(Ok(None)) => {},
-        Ok(Ok(Some(_))) => return Err(invalid("trailing MPCC bytes")),
-        Ok(Err(e)) => return Err(invalid(e)),
-        Err(_) => return Err(invalid("stream not finished")),
-    }
-    decode(&bytes).map_err(|e| invalid(format!("{e:?}")))
+    decode(&bytes).map(Some).map_err(|e| invalid(format!("{e:?}")))
 }
 
 
@@ -348,10 +381,14 @@ pub const MAX_OBSERVATIONS_PER_CONNECTION: usize = 1024;
 /// Receive authenticated MSP observations on one QUIC connection.
 ///
 /// Identity comes from the verified client certificate; each (certificate,
-/// stream ID) grant may publish one named sensor. No reply is sent, matching
-/// the Python receiver. Any rejected frame closes the connection with
-/// [`LIFECYCLE_REJECTED`] and returns the error; a peer that closes after at
-/// least one frame ends with `Ok(n)`.
+/// stream ID) grant may publish one named sensor. A QUIC stream may carry
+/// up to [`MAX_FRAMES_PER_STREAM`] frames (see [`send_frames`]); every frame
+/// is validated and persisted individually, in stream order, and only one
+/// stream is open at a time, so ordering and replay rules are unchanged. No
+/// reply is sent, matching the Python receiver. Any rejected or malformed
+/// frame closes the connection with [`LIFECYCLE_REJECTED`] and returns the
+/// error; frames accepted before it stay accepted. A peer that closes after
+/// at least one accepted frame ends with `Ok(n)`.
 pub async fn handle_observation_connection(
     connection: &Connection,
     receiver: &msp::ObservationReceiver,
@@ -359,14 +396,31 @@ pub async fn handle_observation_connection(
     let result = async {
         let peer = verified_peer_fingerprint(connection)?;
         let mut accepted = 0;
-        while accepted < MAX_OBSERVATIONS_PER_CONNECTION {
-            let frame = match receive_frame(connection).await {
-                Ok(frame) => frame,
-                Err(_) if accepted > 0 && connection.close_reason().is_some() => return Ok(accepted),
-                Err(error) => return Err(error),
+        'streams: while accepted < MAX_OBSERVATIONS_PER_CONNECTION {
+            let (_tx, mut rx) = match tokio::time::timeout(IO_TIMEOUT, connection.accept_bi()).await {
+                Ok(Ok(streams)) => streams,
+                _ if accepted > 0 && connection.close_reason().is_some() => return Ok(accepted),
+                Ok(Err(error)) => return Err(invalid(error)),
+                Err(error) => return Err(invalid(error)),
             };
-            receiver.accept(&peer, &frame)?;
-            accepted += 1;
+            let mut in_stream = 0;
+            while in_stream < MAX_FRAMES_PER_STREAM {
+                let frame = match read_stream_frame(&mut rx).await {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) if in_stream > 0 => continue 'streams,
+                    Ok(None) => return Err(invalid("empty observation stream")),
+                    Err(_) if accepted > 0 && connection.close_reason().is_some() => return Ok(accepted),
+                    Err(error) => return Err(error),
+                };
+                receiver.accept(&peer, &frame)?;
+                accepted += 1;
+                in_stream += 1;
+                if accepted == MAX_OBSERVATIONS_PER_CONNECTION { break 'streams; }
+            }
+            // A full batch must end exactly at the per-stream bound.
+            if read_stream_frame(&mut rx).await?.is_some() {
+                return Err(invalid("observation batch too long"));
+            }
         }
         connection.close(LIFECYCLE_REQUEST_LIMIT.into(), b"observation limit");
         Ok(accepted)

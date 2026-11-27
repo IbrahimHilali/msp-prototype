@@ -36,12 +36,16 @@ Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set
 - Replay claim and lifecycle state are one SQLite row written in one `BEGIN IMMEDIATE` transaction.
 - Deadlines must be in the future and at most 300 000 ms ahead (same bound as the Rust QUIC ledger).
 - Accepted IDs are retained as tombstones after expiry; capacity exhaustion fails closed rather than evicting.
-- A persisted clock high-water mark rejects wall-clock rollback, including across restarts.
+- A clock high-water mark rejects wall-clock rollback, including across restarts. Every request is checked against the maximum of the persisted mark and an in-process mark. The mark is persisted in the same transaction as every state change (submit, cancel, transition, expiry, restart recovery) and at open; read-only requests that change nothing (a `status` of a non-expired command) do not write to disk.
+  - *Why this does not weaken rollback protection:* every persisted state was written together with a clock mark at least as new as the time it used, so after a restart the clock can never move behind any time that justified persisted state. A read-only answer depended only on state already covered by such a mark. Ledger state never moves backwards in time, so a command reported `accepted` at a later read is still `accepted` at any earlier time after the last write. Within one process, the in-process mark rejects any rollback below the newest request, read or write. Rejected requests advance neither mark.
 - `PRAGMA integrity_check`, unreadable files and unknown persisted states fail closed at startup.
 - On restart: `accepted` stays `accepted`; `running` becomes `failed` (outcome unknown, never reported as success); any non-terminal command past its deadline becomes `expired`.
 
 ## MSP stream recovery
 Observations must have exactly `sensor` (1–128 UTF-8 bytes), `value` (finite number, not boolean), `unit` (1–32 bytes) and `timestamp_ms` (integer in `0..2^63`), with no duplicate keys. `ObservationStateStore` / `ObservationStore` persist each `(fingerprint, stream_id)` sequence and timestamp high-water mark (sequence stored as text to keep full `u64` range). `ObservationReceiver(grants, store=...)` restores it on start, so replayed sequences and timestamp regressions are rejected after a restart. An observation becomes "latest" only after its high-water mark is persisted.
+
+## MSP over QUIC: batched streams
+One QUIC stream may carry up to 256 back-to-back MPCC observation frames (`send_frames`). The connection still allows one open stream at a time, and the receiver validates and persists each frame in order with the same grant, sequence and timestamp rules. A rejected, truncated or over-long batch closes the connection; frames accepted before the failure stay accepted. A single-frame stream is a batch of one, so existing clients are unaffected. Lifecycle requests keep exactly one frame per stream.
 
 ## Not covered
 OCSP, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.

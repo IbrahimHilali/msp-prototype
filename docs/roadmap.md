@@ -14,8 +14,8 @@
 | I7 | MSP schema/time/quality and bounded end-to-end flow control | Strict observation schema, durable per-certificate sequence/timestamp high-water over mTLS and QUIC. Quality fields and flow control not implemented |
 | I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Durable submit/status/cancel over mTLS and QUIC with restart recovery, shared ledger format. Hardware safety supervision not implemented |
 | I9 | Fuzzing, fault injection, conformance, independent validation | Seeded differential mutation fuzzing and shared conformance fixtures. Coverage-guided fuzzing and independent validation not done |
-| I10 | Reproducible Rust/intrinsics/assembly and middleware benchmarks | Not implemented |
-| I11 | Optional ROS 2 adapter and hardware-in-loop | Not implemented |
+| I10 | Reproducible Rust/intrinsics/assembly and middleware benchmarks | Reproducible loopback suite (`scripts/bench.sh`): Rust codec, Rust QUIC, Python mTLS, durable ledger, ROS 2 bridge. Findings: codec not a bottleneck (no SIMD justified); QUIC MSP batching (38 to 12,598 observations/s) and write-only clock persistence (status read 0.9 ms to 14 µs) applied; fsync on submit and durable observations now dominates. Middleware comparisons and ARM64 not done. See [benchmarks](benchmarks/README.md) |
+| I11 | Optional ROS 2 adapter and hardware-in-loop | ROS 2 bridge: verified MSP observations to topics, topic commands to authenticated MRP lifecycle with allowlist/deadline/queue bounds. Tested with mocked `rclpy`; real ROS 2 and hardware-in-loop not done. See [ROS 2 bridge](ros2-bridge.md) |
 
 Verification: `bash scripts/release-check.sh` (all CI gates, release builds, lockfile drift, repeated network tests). GitHub Actions is blocked by an account billing limit, so hosted CI has not executed these gates.
 
@@ -73,3 +73,12 @@ No secure transport, real actuator control, or comparative performance improveme
 - Opt-in non-loopback QUIC ([details](security/rust-quic-experimental.md#opt-in-non-loopback-quic-2026-11-26)).
 - Verified locally with `bash scripts/release-check.sh`, which now also repeats the Unix socket tests.
 - Not done: shared memory, per-process identity binding, multi-host or NAT testing.
+
+## ROS 2 bridge and benchmark checkpoint — 2026-11-26
+
+- Added `ros2_bridge` (MSP to ROS 2 topics, ROS 2 commands to the authenticated MRP lifecycle) and `lifecycle_client` (mTLS client with session rotation). `ObservationReceiver` takes an optional post-persistence listener.
+- Added `scripts/bench.sh`, Rust `mpcc-bench` and `mpcc-quic-bench`, and `benchmarks/bench_python.py`; results and findings in [benchmarks/README.md](benchmarks/README.md).
+- **Verified locally:** bridge tests (real mTLS endpoints, mocked `rclpy`), benchmark smoke run, full `scripts/release-check.sh`.
+- **Not verified:** a real ROS 2 distribution, SROS2, hardware.
+- **Resolved from measurements:** QUIC MSP streams carry up to 256 frames (ordering and replay rules unchanged); the clock high-water mark is persisted with every state change and checked in process, so reads no longer fsync.
+- **Still open:** fsync per submit and per durable observation; Python mTLS one-observation-per-connection.
