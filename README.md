@@ -31,8 +31,10 @@ cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 
 ```bash
 bash scripts/verify-ci.sh       # the CI gates
-bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat + bench smoke
+bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat
+                                # + bench smoke + power-loss injection + short fuzzing (if nightly + cargo-fuzz)
 bash scripts/bench.sh [--quick] [OUT.jsonl]   # Rust codec, Rust QUIC, Python + ROS 2 bridge benchmarks
+bash scripts/fuzz.sh 300        # coverage-guided fuzzing, 5 minutes per target
 ```
 
 ## Documentation
@@ -44,6 +46,7 @@ bash scripts/bench.sh [--quick] [OUT.jsonl]   # Rust codec, Rust QUIC, Python + 
 - [MPCC over Unix domain sockets](docs/spec/mpcc-unix-socket-v0.1.md)
 - [ROS 2 bridge](docs/ros2-bridge.md)
 - [Benchmarks and findings](docs/benchmarks/README.md)
+- [Fuzzing and power-loss fault injection](docs/security/fault-injection.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 

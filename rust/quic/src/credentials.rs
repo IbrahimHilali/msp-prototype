@@ -83,6 +83,9 @@ impl CredentialStore {
 
     fn from_connection(mut db: Connection) -> io::Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
+        if !crate::storage::harden(&db).map_err(database)? {
+            return Err(io::Error::other("credential store durability settings refused"));
+        }
         let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(database)?;
         if integrity != "ok" { return Err(corrupted("credential store integrity check failed")); }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
@@ -173,6 +176,16 @@ mod tests {
     fn temp() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("mpcc-credentials-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()))
+    }
+
+    #[test]
+    fn store_commits_with_directory_fsync() {
+        let path = temp();
+        let s = CredentialStore::open(&path).unwrap();
+        let level: i64 = s.db.lock().unwrap().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        assert_eq!(level, crate::storage::SYNCHRONOUS_EXTRA);
+        drop(s);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

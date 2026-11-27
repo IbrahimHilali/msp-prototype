@@ -133,6 +133,9 @@ impl ObservationStore {
     pub fn open(path: &Path) -> io::Result<Self> {
         let db = Connection::open(path).map_err(database)?;
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
+        if !crate::storage::harden(&db).map_err(database)? {
+            return Err(io::Error::other("store durability settings refused"));
+        }
         let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .map_err(|_| bad("store unreadable"))?;
         if integrity != "ok" { return Err(bad("store integrity check failed")); }

@@ -16,6 +16,7 @@ pub mod replay;
 pub mod network;
 #[cfg(unix)]
 pub mod uds;
+pub mod storage;
 use replay::{ReplayLedger, unix_time_ms};
 use lifecycle::{CommandLedger, CommandRecord, Envelope, parse_envelope};
 

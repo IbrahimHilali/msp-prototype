@@ -35,6 +35,8 @@ import sys
 import threading
 import time
 
+from .storage import harden
+
 MAX_FINGERPRINT_LENGTH = 128  # UTF-8 bytes; same bound as ledger peers
 MAX_REASON_LENGTH = 256
 MAX_GRACE_MS = 30 * 24 * 3600 * 1000
@@ -87,6 +89,7 @@ class CredentialStore:
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         try:
             self._db.execute("PRAGMA busy_timeout=5000")
+            harden(self._db)
             if self._db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise CredentialStoreCorrupted("credential store integrity check failed")
             self._db.execute("BEGIN IMMEDIATE")
