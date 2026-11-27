@@ -57,6 +57,8 @@ class RustCredentialInteropTests(unittest.TestCase):
             if op == "revoke":
                 store.revoke(args[0], now, *args[1:])
                 return True
+            if op == "revoke-principal":
+                return {"revoked": store.revoke_principal(args[0], now, *args[1:])}
             return {"principal": store.rotate(args[0], args[1], int(args[2]), now)}
         except (CredentialRejected, ValueError):
             return None
@@ -72,6 +74,18 @@ class RustCredentialInteropTests(unittest.TestCase):
         self.assertIsNone(self.rust_store(NOW + 1, "resolve", "x"))
         self.assertIsNone(self.rust_store(NOW + 1, "rotate", "x", "y", 0))
         self.assertEqual(self.rust_store(NOW + 1, "resolve", "unknown"), {"principal": "unknown"})
+
+    def test_principal_revocation_is_identical(self):
+        for writer, reader in ((self.python_store, self.rust_store), (self.rust_store, self.python_store)):
+            if os.path.exists(self.db):
+                os.unlink(self.db)
+            self.assertEqual(writer(NOW, "rotate", "a", "b", 1_000), {"principal": "a"})
+            self.assertEqual(writer(NOW + 1, "rotate", "b", "c", 1_000), {"principal": "a"})
+            self.assertIsNone(writer(NOW + 2, "revoke-principal", "c"))  # a rotated key, not a principal
+            self.assertEqual(writer(NOW + 2, "revoke-principal", "a", "lost"), {"revoked": ["a", "b", "c"]})
+            for fingerprint in "abc":
+                self.assertIsNone(reader(NOW + 3, "resolve", fingerprint))
+            self.assertEqual(reader(NOW + 3, "resolve", "d"), {"principal": "d"})
 
     def test_rust_writes_python_enforces(self):
         self.assertEqual(self.rust_store(NOW, "rotate", "a", "b", 1_000), {"principal": "a"})

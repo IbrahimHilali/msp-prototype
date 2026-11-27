@@ -102,7 +102,7 @@ fn checked((record, bad_state): (CommandRecord, Option<String>)) -> io::Result<C
     Ok(record)
 }
 
-pub struct CommandLedger { db: Mutex<Connection>, capacity: i64, high_water: AtomicI64 }
+pub struct CommandLedger { db: Mutex<Connection>, capacity: i64, peer_capacity: i64, high_water: AtomicI64 }
 
 impl CommandLedger {
     pub fn open(path: &Path, capacity: i64, now_ms: i64) -> io::Result<Self> {
@@ -127,9 +127,22 @@ impl CommandLedger {
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                 last_seen_ms INTEGER NOT NULL);"
         ).map_err(|_| corrupted("ledger unreadable"))?;
-        let ledger = Self { db: Mutex::new(db), capacity, high_water: AtomicI64::new(-1) };
+        let ledger = Self { db: Mutex::new(db), capacity, peer_capacity: capacity, high_water: AtomicI64::new(-1) };
         ledger.recover(now_ms)?;
         Ok(ledger)
+    }
+
+    /// Bound the tombstones one principal may hold (default: `capacity`).
+    ///
+    /// Tombstones are never evicted, so without a per-principal bound one
+    /// authenticated peer can fill the whole ledger and lock every other peer
+    /// out permanently. Same rule as Python `CommandLedger(peer_capacity=...)`.
+    pub fn with_peer_capacity(mut self, peer_capacity: i64) -> io::Result<Self> {
+        if !(1..=self.capacity).contains(&peer_capacity) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "peer capacity must be in 1..=capacity"));
+        }
+        self.peer_capacity = peer_capacity;
+        Ok(self)
     }
 
     fn transaction<T>(&self, now_ms: i64,
@@ -215,6 +228,11 @@ impl CommandLedger {
             let count: i64 = tx.query_row("SELECT COUNT(*) FROM mrp_commands", [], |r| r.get(0))
                 .map_err(database)?;
             if count >= self.capacity { return Err(rejected("ledger capacity exhausted")); }
+            if self.peer_capacity < self.capacity {
+                let held: i64 = tx.query_row("SELECT COUNT(*) FROM mrp_commands WHERE peer = ?1",
+                                             params![peer], |r| r.get(0)).map_err(database)?;
+                if held >= self.peer_capacity { return Err(rejected("peer ledger quota exhausted")); }
+            }
             tx.execute("INSERT INTO mrp_commands(peer, command_id, action, target, deadline_ms, state, \
                         accepted_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
                        params![peer, command_id, action, target, deadline_ms,
@@ -401,6 +419,23 @@ mod tests {
         }
         assert!(CommandLedger::open(&path, 2, NOW + 100).is_err());
         CommandLedger::open(&path, 2, NOW + 2000).unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn one_principal_cannot_exhaust_the_shared_ledger() {
+        let path = temp_path("quota");
+        let l = CommandLedger::open(&path, 4, NOW).unwrap().with_peer_capacity(2).unwrap();
+        submit(&l, "1", NOW + 1000, NOW).unwrap();
+        submit(&l, "2", NOW + 1000, NOW).unwrap();
+        let err = submit(&l, "3", NOW + 1000, NOW).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        // Expired tombstones still count, so waiting does not reset the quota.
+        assert!(submit(&l, "4", NOW + 300_000, NOW + 200_000).is_err());
+        // Another principal still has room.
+        l.submit("peer-b", "1", "stop", "sim-room", NOW + 300_000, NOW + 200_000).unwrap();
+        assert!(CommandLedger::open(&path, 4, NOW + 200_000).unwrap().with_peer_capacity(0).is_err());
+        assert!(CommandLedger::open(&path, 4, NOW + 200_000).unwrap().with_peer_capacity(5).is_err());
         let _ = std::fs::remove_file(path);
     }
 

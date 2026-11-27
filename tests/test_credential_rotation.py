@@ -97,6 +97,34 @@ class CredentialStoreTests(unittest.TestCase):
         with self.assertRaises(CredentialStoreCorrupted):
             CredentialStore(self.path)
 
+    def test_store_is_opened_with_synchronous_extra(self):
+        # A power cut must not roll back an acknowledged revocation.
+        store = CredentialStore(self.path)
+        self.assertEqual(store._db.execute("PRAGMA synchronous").fetchone()[0], 3)
+        store.close()
+
+    def test_revoking_a_principal_revokes_its_rotated_keys(self):
+        s = CredentialStore(self.path)
+        s.rotate("a", "b", 100, 1_000)
+        s.rotate("b", "c", 100, 1_001)
+        s.revoke("a", 1_002)  # only the original certificate
+        self.assertEqual(s.resolve("c", 1_003), "a")
+        with self.assertRaises(ValueError):
+            s.revoke_principal("b", 1_003)  # a rotated key, not a principal
+        self.assertEqual(s.revoke_principal("a", 1_004, "lost device"), ["a", "b", "c"])
+        s.close()
+        s = CredentialStore(self.path)
+        for fp in "abc":
+            with self.subTest(fp=fp), self.assertRaises(CredentialRejected):
+                s.resolve(fp, 1_005)
+        self.assertEqual(s.revoke_principal("z", 1_006), ["z"])
+        with self.assertRaises(CredentialRejected):
+            s.rotate("z", "y", 0, 1_007)
+        s.close()
+        result = subprocess.run([sys.executable, "-m", "physical_protocols.credential_store",
+                                 self.path, "revoke-principal", "q"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, json.loads(result.stdout)), (0, {"revoked": ["q"]}))
+
     def test_cli_revokes_for_a_running_policy(self):
         store = CredentialStore(self.path)
         policy = CapabilityPolicy([Capability("a" * 64, "inspect", "sim")], store)
@@ -216,6 +244,17 @@ class RotationOverMutualTlsTests(unittest.IsolatedAsyncioTestCase):
         conn = await self.open(port)
         self.assertEqual(self.server_fp(conn), fingerprint(self.root / "server.pem"))
         conn[1].close()
+
+    async def test_crl_file_cannot_add_trust_anchors(self):
+        # OpenSSL would trust a certificate appended to the CRL file.
+        mixed = self.root / "mixed.crl"
+        mixed.write_bytes((self.root / "ca.crl").read_bytes() + (self.root / "ca2.pem").read_bytes())
+        with self.assertRaises(ValueError):
+            self.tls(crl="mixed.crl")
+        tls = self.tls()
+        with self.assertRaises(ValueError):
+            tls.reload(crlfile=mixed)
+        self.assertEqual(tls.generation, 1)
 
     async def test_unknown_revocation_status_is_refused(self):
         # ca2 is trusted but no CRL for it is loaded: OpenSSL cannot get a CRL and refuses.

@@ -75,7 +75,10 @@ class MtlsLifecycleClient:
             if frame.kind != ACTION_RESULT or frame.sequence != sequence:
                 await self.close()
                 raise LifecycleRequestRejected("unexpected reply")
-            reply = json.loads(frame.payload.decode("utf-8"))
+            try:
+                reply = json.loads(frame.payload.decode("utf-8"))
+            except ValueError:  # includes UnicodeDecodeError and JSONDecodeError
+                reply = None
             if not isinstance(reply, dict) or set(reply) != {"command_id", "state"}:
                 await self.close()
                 raise LifecycleRequestRejected("malformed reply")

@@ -31,10 +31,10 @@ cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 
 ```bash
 bash scripts/verify-ci.sh       # the CI gates
-bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat
-                                # + bench smoke + power-loss injection + short fuzzing (if nightly + cargo-fuzz)
-bash scripts/bench.sh [--quick] [OUT.jsonl]   # Rust codec, Rust QUIC, Python + ROS 2 bridge benchmarks
+bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat + bench smoke
+                                # + power-loss injection + short fuzzing (if nightly + cargo-fuzz)
 bash scripts/fuzz.sh 300        # coverage-guided fuzzing, 5 minutes per target
+bash scripts/bench.sh [--quick] [OUT.jsonl]   # Rust codec, Rust QUIC, Python + ROS 2 bridge benchmarks
 ```
 
 ## Documentation
@@ -44,9 +44,9 @@ bash scripts/fuzz.sh 300        # coverage-guided fuzzing, 5 minutes per target
 - [MSP latest-value semantics](docs/spec/msp-latest-value-v0.1.md)
 - [MRP authenticated lifecycle and recovery](docs/spec/mrp-lifecycle-v0.1.md)
 - [MPCC over Unix domain sockets](docs/spec/mpcc-unix-socket-v0.1.md)
+- [Fuzzing and power-loss fault injection](docs/security/fault-injection.md)
 - [ROS 2 bridge](docs/ros2-bridge.md)
 - [Benchmarks and findings](docs/benchmarks/README.md)
-- [Fuzzing and power-loss fault injection](docs/security/fault-injection.md)
 - [Hardware safety supervisor and real-hardware checklist](docs/safety/hardware-safety-supervisor.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)

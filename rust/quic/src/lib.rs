@@ -214,12 +214,20 @@ pub async fn send_frames(connection: &Connection, frames: &[Frame]) -> io::Resul
 }
 
 /// Read the next MPCC frame from a stream; `Ok(None)` on a clean finish at a frame boundary.
+///
+/// The whole frame (header and payload) must arrive within one [`IO_TIMEOUT`].
+/// A per-read timeout would let a peer trickle one byte every few seconds and
+/// hold a connection slot for hours.
 async fn read_stream_frame(rx: &mut quinn::RecvStream) -> io::Result<Option<Frame>> {
+    tokio::time::timeout(IO_TIMEOUT, read_stream_frame_untimed(rx)).await
+        .map_err(|_| invalid("MPCC frame read timed out"))?
+}
+
+async fn read_stream_frame_untimed(rx: &mut quinn::RecvStream) -> io::Result<Option<Frame>> {
     let mut header = [0u8; HEADER_SIZE];
     let mut filled = 0;
     while filled < HEADER_SIZE {
-        match tokio::time::timeout(IO_TIMEOUT, rx.read(&mut header[filled..])).await
-            .map_err(invalid)?.map_err(invalid)? {
+        match rx.read(&mut header[filled..]).await.map_err(invalid)? {
             None if filled == 0 => return Ok(None),
             None => return Err(invalid("truncated MPCC header")),
             Some(n) => filled += n,
@@ -233,8 +241,7 @@ async fn read_stream_frame(rx: &mut quinn::RecvStream) -> io::Result<Option<Fram
     let mut bytes = Vec::with_capacity(HEADER_SIZE + size);
     bytes.extend_from_slice(&header);
     bytes.resize(HEADER_SIZE + size, 0);
-    tokio::time::timeout(IO_TIMEOUT, rx.read_exact(&mut bytes[HEADER_SIZE..])).await
-        .map_err(invalid)?.map_err(invalid)?;
+    rx.read_exact(&mut bytes[HEADER_SIZE..]).await.map_err(invalid)?;
     decode(&bytes).map(Some).map_err(|e| invalid(format!("{e:?}")))
 }
 
