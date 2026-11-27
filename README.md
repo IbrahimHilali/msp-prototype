@@ -47,6 +47,7 @@ bash scripts/bench.sh [--quick] [OUT.jsonl]   # Rust codec, Rust QUIC, Python + 
 - [Fuzzing and power-loss fault injection](docs/security/fault-injection.md)
 - [ROS 2 bridge](docs/ros2-bridge.md)
 - [Benchmarks and findings](docs/benchmarks/README.md)
+- [Hardware safety supervisor and real-hardware checklist](docs/safety/hardware-safety-supervisor.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 

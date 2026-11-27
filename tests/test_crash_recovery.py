@@ -24,6 +24,7 @@ import tempfile
 import unittest
 
 from physical_protocols.command_lifecycle import CommandState
+from physical_protocols.credential_store import CredentialStore
 from physical_protocols.lifecycle_store import CommandLedger, LifecycleRejected
 from physical_protocols.observation_store import ObservationStateStore
 from physical_protocols.replay_store import ReplayLedger
@@ -201,7 +202,8 @@ class DurabilitySettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             stores = [CommandLedger(os.path.join(tmp, "l.sqlite"), now_ms=START),
                       ReplayLedger(os.path.join(tmp, "r.sqlite")),
-                      ObservationStateStore(os.path.join(tmp, "o.sqlite"))]
+                      ObservationStateStore(os.path.join(tmp, "o.sqlite")),
+                      CredentialStore(os.path.join(tmp, "c.sqlite"))]
             for store in stores:
                 self.assertEqual(store._db.execute("PRAGMA synchronous").fetchone()[0], SYNCHRONOUS_EXTRA)
                 store.close()
