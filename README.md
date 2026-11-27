@@ -38,6 +38,7 @@ bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3
 - [MPCC experimental wire format](docs/spec/mpcc-wire-v0.1.md)
 - [MSP latest-value semantics](docs/spec/msp-latest-value-v0.1.md)
 - [MRP authenticated lifecycle and recovery](docs/spec/mrp-lifecycle-v0.1.md)
+- [Hardware safety supervisor and real-hardware checklist](docs/safety/hardware-safety-supervisor.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 

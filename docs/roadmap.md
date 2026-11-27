@@ -12,7 +12,7 @@
 | I5 | Unix domain sockets, optional shared memory with isolation | Not implemented |
 | I6 | Capability authorization, replay/duplicate protection, key lifecycle | Certificate-bound grants, live revocation, durable tombstoned replay ledger, clock-rollback guard. Key rotation and CRL/OCSP not implemented |
 | I7 | MSP schema/time/quality and bounded end-to-end flow control | Strict observation schema, durable per-certificate sequence/timestamp high-water over mTLS and QUIC. Quality fields and flow control not implemented |
-| I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Durable submit/status/cancel over mTLS and QUIC with restart recovery, shared ledger format. Hardware safety supervision not implemented |
+| I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Durable submit/status/cancel over mTLS and QUIC with restart recovery, shared ledger format. Software safety supervisor (latched e-stop bypassing the ledger, envelope, watchdog, interlocks, device abstraction) tested on a simulated actuator; real-hardware validation open ([checklist](safety/hardware-safety-supervisor.md)) |
 | I9 | Fuzzing, fault injection, conformance, independent validation | Seeded differential mutation fuzzing and shared conformance fixtures. Coverage-guided fuzzing and independent validation not done |
 | I10 | Reproducible Rust/intrinsics/assembly and middleware benchmarks | Not implemented |
 | I11 | Optional ROS 2 adapter and hardware-in-loop | Not implemented |
