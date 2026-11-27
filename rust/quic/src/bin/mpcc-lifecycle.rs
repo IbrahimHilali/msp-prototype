@@ -14,6 +14,12 @@
 //!   mpcc-lifecycle ledger DB NOW_MS status|cancel PEER ID
 //!   mpcc-lifecycle ledger DB NOW_MS transition PEER ID STATE
 //!       stdout: {"command_id","state"}; exit 2 if rejected, 3 if the ledger is unusable.
+//!   mpcc-lifecycle serve-unix SOCKET DB
+//!       serve the lifecycle on a Unix socket for this process's UID (grant: inspect sim-room);
+//!       prints "ready" once listening and exits when stdin closes.
+//!   mpcc-lifecycle client-unix SOCKET HEX_ENVELOPE...
+//!       send the envelopes on one Unix socket connection; print each reply, or "null"
+//!       and stop once the server closes without a reply.
 use mpcc_quic::lifecycle::{parse_envelope, CommandLedger, CommandState};
 use mpcc_quic::msp::{parse_observation, ObservationReceiver, ObservationStore, OBSERVATION};
 use std::{io, path::Path, process::exit};
@@ -100,6 +106,61 @@ fn main() {
                 Err(e) => fail(3, e),
             }
         }
+        #[cfg(unix)]
+        ["serve-unix", socket, db] => serve_unix(Path::new(socket), Path::new(db)),
+        #[cfg(unix)]
+        ["client-unix", socket, envelopes @ ..] => client_unix(Path::new(socket), envelopes),
         _ => fail(64, "usage: mpcc-lifecycle parse HEX | ledger DB NOW_MS OP ..."),
     }
+}
+
+#[cfg(unix)]
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap_or_else(|e| fail(3, e))
+}
+
+#[cfg(unix)]
+fn serve_unix(socket: &Path, db: &Path) {
+    use mpcc_quic::{uds::{handle_lifecycle_unix, unix_identity, UnixPeerPolicy, UnixSocketServer}, Capabilities, Grant};
+    use std::{io::{Read, Write}, sync::Arc};
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let now = mpcc_quic::replay::unix_time_ms().unwrap_or_else(|e| fail(3, e));
+    let ledger = Arc::new(CommandLedger::open(db, 10_000, now).unwrap_or_else(|e| fail(3, e)));
+    let policy = Arc::new(Capabilities::new([Grant {
+        certificate_sha256: unix_identity(uid), action: "inspect".into(), target: "sim-room".into() }]));
+    let peers = Arc::new(UnixPeerPolicy::new([uid]).unwrap_or_else(|e| fail(3, e)));
+    let rt = runtime();
+    let server = rt.block_on(async { UnixSocketServer::bind(socket) }).unwrap_or_else(|e| fail(3, e));
+    rt.spawn(async move {
+        while let Ok(stream) = server.accept().await {
+            let (p, l, peers) = (Arc::clone(&policy), Arc::clone(&ledger), Arc::clone(&peers));
+            tokio::spawn(async move { let _ = handle_lifecycle_unix(stream, &peers, &p, &l).await; });
+        }
+    });
+    println!("ready");
+    io::stdout().flush().unwrap_or_else(|e| fail(3, e));
+    let _ = io::stdin().read_to_end(&mut Vec::new());
+    rt.shutdown_timeout(std::time::Duration::from_secs(5)); // drops the listener, removing the socket
+}
+
+#[cfg(unix)]
+fn client_unix(socket: &Path, envelopes: &[&str]) {
+    use mpcc_quic::uds::{read_frame, write_frame};
+    runtime().block_on(async {
+        let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap_or_else(|e| fail(3, e));
+        for (seq, payload) in envelopes.iter().enumerate() {
+            let frame = mpcc_core::Frame { kind: 2, stream_id: 1, sequence: seq as u64 + 1,
+                                           payload: hex(payload).unwrap_or_else(|e| fail(64, e)) };
+            let reply = match write_frame(&mut stream, &frame).await {
+                Ok(()) => read_frame(&mut stream).await.ok().flatten(),
+                Err(_) => None,
+            };
+            match reply {
+                Some(r) if r.kind == 3 && r.sequence == frame.sequence =>
+                    println!("{}", String::from_utf8_lossy(&r.payload)),
+                _ => { println!("null"); break; }
+            }
+        }
+    });
 }

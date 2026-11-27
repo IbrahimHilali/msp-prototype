@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Local release gate. Runs every CI gate, then release builds, a lockfile
-# drift check, repeated network tests to catch flakiness, power-loss fault
+# drift check, repeated network tests to catch flakiness, a quick benchmark
+# run (harness smoke test, not a performance gate), power-loss fault
 # injection and (when nightly + cargo-fuzz are installed) a short fuzzing run.
 # Usage: FUZZ_SECONDS=20 bash scripts/release-check.sh [REPEATS]   (default 3)
 set -euo pipefail
@@ -29,7 +30,12 @@ echo "== repeat network tests x${repeats}"
 for i in $(seq 1 "$repeats"); do
   cargo test --quiet --locked --manifest-path rust/quic/Cargo.toml --tests
   python3 -m unittest discover -s tests -p 'test_mtls_*.py'
+  python3 -m unittest discover -s tests -p 'test_*unix*.py'
+  python3 -m unittest discover -s tests -p 'test_credential_rotation.py'
 done
+
+echo "== benchmark smoke run"
+bash scripts/bench.sh --quick > /dev/null
 
 echo "== power-loss and crash fault injection"
 cargo test --release --quiet --locked --manifest-path rust/fuzz/Cargo.toml --test power_loss
@@ -44,4 +50,4 @@ else
   echo "== coverage-guided fuzzing skipped (needs nightly + cargo-fuzz, or FUZZ_SECONDS=0)"
 fi
 
-echo "Release gate passed: CI gates, release builds, lockfiles, ${repeats}x network repeat, fault injection, fuzzing."
+echo "Release gate passed: CI gates, release builds, lockfiles, ${repeats}x network repeat, benchmark smoke run, fault injection, fuzzing."
