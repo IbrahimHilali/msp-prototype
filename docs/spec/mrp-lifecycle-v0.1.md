@@ -25,7 +25,7 @@ Loopback only. Never connect to actuators.
 Unknown ops, extra or duplicate keys, non-UTF-8 encodings, non-integer or out-of-range deadlines, and identifiers over their byte limits (`command_id` 128, target 256 UTF-8 bytes) are rejected identically by both parsers (`conformance/mrp-lifecycle-v0.1-envelopes.json`). The reply is an `ACTION_RESULT` frame carrying `{"command_id", "state"}` with the request's stream ID and sequence. Up to 32 requests may share one TLS session or QUIC connection; QUIC then closes with application code 2. **Any rejection closes the session without a reply** (QUIC application code 1); the client reconnects to continue.
 
 ## Revocation
-`CapabilityPolicy.revoke` / `Capabilities::revoke` and `ObservationReceiver.revoke` take effect on the next request, including on connections that are already open. A revoked certificate cannot submit, read status, cancel or publish observations. Revocation state is in memory and must be re-applied by the operator at start-up.
+`CapabilityPolicy.revoke` / `Capabilities::revoke` and `ObservationReceiver.revoke` take effect on the next request, including on connections that are already open. A revoked certificate cannot submit, read status, cancel or publish observations. With a file-backed `CredentialStore` revocation is durable and shared by Python and Rust; commands and stream state belong to the peer's principal so they survive key rotation. See [key rotation and durable revocation](../security/key-rotation-revocation.md).
 
 Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set only by the local simulator through `CommandLedger.transition`.
 
@@ -38,7 +38,8 @@ Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set
 - Accepted IDs are retained as tombstones after expiry; capacity exhaustion fails closed rather than evicting.
 - A clock high-water mark rejects wall-clock rollback, including across restarts. Every request is checked against the maximum of the persisted mark and an in-process mark. The mark is persisted in the same transaction as every state change (submit, cancel, transition, expiry, restart recovery) and at open; read-only requests that change nothing (a `status` of a non-expired command) do not write to disk.
   - *Why this does not weaken rollback protection:* every persisted state was written together with a clock mark at least as new as the time it used, so after a restart the clock can never move behind any time that justified persisted state. A read-only answer depended only on state already covered by such a mark. Ledger state never moves backwards in time, so a command reported `accepted` at a later read is still `accepted` at any earlier time after the last write. Within one process, the in-process mark rejects any rollback below the newest request, read or write. Rejected requests advance neither mark.
-- `PRAGMA integrity_check`, unreadable files and unknown persisted states fail closed at startup.
+- Every store opens SQLite with `PRAGMA synchronous=EXTRA` (verified after setting). In rollback-journal mode the default `FULL` does not fsync the directory after the journal delete that commits a transaction, so a power cut could roll back an acknowledged command, clock high-water mark or observation sequence. See [fault injection](../security/fault-injection.md).
+- `PRAGMA integrity_check`, unreadable files, unknown persisted states, non-text identity fields, invalid UTF-8 and out-of-range numbers fail closed at startup with the same outcome in Python and Rust.
 - On restart: `accepted` stays `accepted`; `running` becomes `failed` (outcome unknown, never reported as success); any non-terminal command past its deadline becomes `expired`.
 
 ## MSP stream recovery
@@ -48,4 +49,4 @@ Observations must have exactly `sensor` (1–128 UTF-8 bytes), `value` (finite n
 One QUIC stream may carry up to 256 back-to-back MPCC observation frames (`send_frames`). The connection still allows one open stream at a time, and the receiver validates and persists each frame in order with the same grant, sequence and timestamp rules. A rejected, truncated or over-long batch closes the connection; frames accepted before the failure stay accepted. A single-frame stream is a batch of one, so existing clients are unaffected. Lifecycle requests keep exactly one frame per stream.
 
 ## Not covered
-Persistent revocation lists, CRL/OCSP and key rotation, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.
+OCSP, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.

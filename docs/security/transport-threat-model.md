@@ -8,7 +8,7 @@ Untrusted network -> authenticated transport -> identity binding -> MPCC session
 ## Threats and required controls
 | Threat | Required control | Current status |
 | --- | --- | --- |
-| Impersonated peer | Mutual identity verification, trusted roots and revocation policy | Not implemented |
+| Impersonated peer | Mutual identity verification, trusted roots and revocation policy | mTLS/QUIC with pinned roots, durable revocation, CRLs and rotation ([details](key-rotation-revocation.md)); OCSP not implemented |
 | Eavesdropping/tampering | Mature QUIC/TLS 1.3 stack; forbid plaintext remote endpoint | Not implemented |
 | Unauthorized sensor/action | Default-deny capability policy bound to authenticated identity | Isolated Python policy prototype only |
 | Replayed robot command | Unique command ID, bounded deduplication, deadlines | Not implemented |

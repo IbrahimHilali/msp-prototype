@@ -76,3 +76,29 @@ While Rust QUIC CI is pending, independent reference modules were added: `src/ph
 ## Authenticated reference MRP lifecycle integration
 
 The Python loopback-only mTLS/TCP simulation endpoint now accepts an optional in-memory `lifecycle` mapping. When durable replay admission succeeds, the server records an `ACCEPTED` (not executed) `SimulatedCommand` keyed by verified client certificate SHA-256 and command ID. The integration test `test_authenticated_lifecycle_acceptance_only` checks accepted state and duplicate denial. This is a **Python TLS/TCP** integration, **not Rust QUIC**; the mapping is not persistent and has no hardware effect. Full Python CI and Rust QUIC CI are not verified. Local reconstruction of eight sensor-stream tests passed, but does not validate the entire repository.
+
+## Opt-in non-loopback QUIC (2026-11-26)
+
+`listen`, `client_endpoint` and `connect` remain loopback-only. Leaving the host
+now requires `mpcc_quic::network`:
+
+- `NetworkScope::allow([cidr, ...])` is an explicit allowlist of remote networks
+  (loopback is always allowed). `/0`, unspecified, multicast and host-bits-set
+  networks are rejected.
+- `listen_scoped` binds one concrete address (never `0.0.0.0`/`::` or multicast),
+  refuses a non-loopback bind with the default loopback scope, and disables
+  connection migration so an admitted peer cannot move to an unchecked address.
+- `admit` refuses out-of-scope peers before any TLS work and forces a QUIC Retry
+  for an unvalidated non-loopback source address, so a spoofed UDP source cannot
+  pass the allowlist.
+- `connect_scoped` refuses a remote outside the client's scope before sending.
+
+The allowlist is defence in depth. Authentication and authorization still come
+only from mutual TLS and certificate-bound grants.
+
+`rust/quic/tests/network_scope.rs` runs the authenticated lifecycle over the
+host's real non-loopback address (with exactly one Retry observed), shows an
+out-of-scope peer refused before TLS, and checks wildcard and scope-less binds
+fail closed. The tests skip when the host has no non-loopback IPv4 address.
+Not covered: NAT traversal, multi-homed routing, IPv6 on real interfaces, DoS
+under load, or any network beyond one host.

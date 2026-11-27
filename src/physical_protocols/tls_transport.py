@@ -11,13 +11,22 @@ from .profiles import Action
 class TransportAuthenticationError(PermissionError):
     pass
 
-def server_context(certfile: str, keyfile: str, cafile: str) -> ssl.SSLContext:
+def server_context(certfile: str, keyfile: str, cafile: str, crlfile: str = None) -> ssl.SSLContext:
+    """Server context requiring a client certificate.
+
+    With ``crlfile`` (PEM, one CRL per trusted CA) the client leaf certificate
+    is checked against it during the handshake; a missing or expired CRL for
+    the issuing CA fails closed.
+    """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.maximum_version = ssl.TLSVersion.TLSv1_3
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_cert_chain(certfile, keyfile)
     context.load_verify_locations(cafile=cafile)
+    if crlfile is not None:
+        context.load_verify_locations(cafile=crlfile)
+        context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
     return context
 
 def client_context(certfile: str, keyfile: str, cafile: str) -> ssl.SSLContext:

@@ -110,6 +110,9 @@ impl CommandLedger {
         if now_ms < 0 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid clock")); }
         let db = Connection::open(path).map_err(database)?;
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
+        if !crate::storage::harden(&db).map_err(database)? {
+            return Err(io::Error::other("ledger durability settings refused"));
+        }
         let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .map_err(|_| corrupted("ledger unreadable"))?;
         if integrity != "ok" { return Err(corrupted("ledger integrity check failed")); }

@@ -48,3 +48,12 @@ Run GitHub Actions on the updated commit, fix any failures, then implement authe
 Found and fixed during this work: the QUIC test deadline regression, two Clippy failures, expired command-ID reuse in the Python ledger, a lost final reply at the QUIC request bound, and parser divergences (duplicate keys, UTF-16/BOM payloads, code-point vs byte length limits, loose observation types).
 
 The `ssl.SSLCertVerificationError` traceback printed during the Python suite is logged by asyncio for the intentional untrusted-CA test; it is not a failure.
+
+## Fuzzing and fault-injection checkpoint — 2026-11-26 (night)
+
+`FUZZ_SECONDS=20 bash scripts/release-check.sh 2` passed locally (Python 3.13, Rust 1.97 stable, nightly for cargo-fuzz):
+- 126 Python tests, including process-crash injection (killed before every SQL statement of three workloads, reopened by Python and Rust), Hypothesis properties, coverage-corpus differential replay and damaged-state differential tests.
+- New `rust/fuzz` crate: 7 corpus-replay tests and 4 power-loss tests (every I/O cut point of the ledger workload, random workloads and cuts, replay ledger and MSP store, and a check that the simulator catches `synchronous=FULL`).
+- Short cargo-fuzz (7 targets) and atheris (4 harnesses) run, no findings. Longer earlier runs: about 60 million cargo-fuzz and 100 million atheris executions.
+
+Found and fixed: acknowledged transactions could be rolled back by a power cut in every SQLite store (now `synchronous=EXTRA`), a `UnicodeDecodeError` crash on damaged ledger files, and Python stores accepting persisted values that Rust rejects. Details: [fault injection](security/fault-injection.md).
