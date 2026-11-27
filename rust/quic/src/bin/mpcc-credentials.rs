@@ -3,6 +3,7 @@
 //! Usage:
 //!   mpcc-credentials store DB NOW_MS resolve FINGERPRINT
 //!   mpcc-credentials store DB NOW_MS revoke FINGERPRINT [REASON]
+//!   mpcc-credentials store DB NOW_MS revoke-principal PRINCIPAL [REASON]
 //!   mpcc-credentials store DB NOW_MS rotate OLD NEW GRACE_MS
 //!   mpcc-credentials store DB list
 //!       stdout: JSON; exit 2 if refused, 3 if the store is unusable.
@@ -46,6 +47,10 @@ fn main() {
                 ["resolve", fp] => println!("{}", serde_json::json!({"principal": outcome(store.resolve(fp, now))})),
                 ["revoke", fp] => outcome(store.revoke(fp, now, None)),
                 ["revoke", fp, reason] => outcome(store.revoke(fp, now, Some(reason))),
+                ["revoke-principal", p] =>
+                    println!("{}", serde_json::json!({"revoked": outcome(store.revoke_principal(p, now, None))})),
+                ["revoke-principal", p, reason] =>
+                    println!("{}", serde_json::json!({"revoked": outcome(store.revoke_principal(p, now, Some(reason)))})),
                 ["rotate", old, new, grace] =>
                     println!("{}", serde_json::json!({"principal": outcome(store.rotate(old, new, int(grace), now))})),
                 _ => fail(64, "unknown store command"),

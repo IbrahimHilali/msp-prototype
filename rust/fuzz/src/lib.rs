@@ -149,8 +149,13 @@ pub fn check_ledger_ops(data: &[u8]) {
     let uri = simvfs::uri(&format!("/{volume}/ledger.db"));
     let open = |now| CommandLedger::open(Path::new(&uri), CAPACITY, now);
     let mut now = START_MS;
-    // Persisted clock high-water mark: advanced only by committed transactions.
-    let mut clock = START_MS;
+    // Clock marks (spec: "MRP lifecycle", clock high-water mark). `persisted`
+    // is written only by transactions that change state (and at open);
+    // `process` is advanced by every accepted request, reads included, and is
+    // lost on restart. Requests are checked against both; open only against
+    // `persisted`.
+    let mut persisted = START_MS;
+    let mut process = START_MS;
     let mut ledger = open(now).expect("ledger opens");
     let mut model: HashMap<(usize, String), ModelCommand> = HashMap::new();
     fn expire(m: &mut ModelCommand, now: i64) {
@@ -159,19 +164,20 @@ pub fn check_ledger_ops(data: &[u8]) {
     for (n, op) in decode_ops(data).into_iter().enumerate() {
         now += op.advance_ms;
         let t = if n % 5 == 4 && op.advance_ms % 2 == 1 { now - 5_000 } else { now };
-        let rollback = t < clock;
+        let rollback = t < persisted.max(process);
         let peer = ["peer-a", "peer-b"][op.peer];
         let id = format!("cmd-{}", op.id);
         let key = (op.peer, id.clone());
         match op.kind {
             OpKind::Restart => {
                 drop(ledger);
-                let at = if rollback {
+                let at = if t < persisted {
                     assert!(open(t).is_err(), "clock rollback accepted at open");
                     now
                 } else { t };
                 ledger = open(at).expect("ledger reopens");
-                clock = at;
+                persisted = at;
+                process = at;
                 for m in model.values_mut() {
                     expire(m, at);
                     if m.state == CommandState::Running { m.state = CommandState::Failed; }
@@ -184,7 +190,8 @@ pub fn check_ledger_ops(data: &[u8]) {
                     && (model.len() as i64) < CAPACITY;
                 assert_eq!(got.is_ok(), ok, "submit {key:?} at {t}: {got:?}");
                 if ok {
-                    clock = t;
+                    persisted = t;
+                    process = t;
                     assert_eq!(got.unwrap().state, CommandState::Accepted);
                     model.insert(key, ModelCommand { state: CommandState::Accepted, deadline });
                 }
@@ -193,8 +200,10 @@ pub fn check_ledger_ops(data: &[u8]) {
                 let got = ledger.status(peer, &id, t);
                 match model.get_mut(&key) {
                     Some(m) if !rollback => {
+                        let before = m.state;
                         expire(m, t);
-                        clock = t;
+                        process = t;
+                        if m.state != before { persisted = t; }
                         assert_eq!(got.expect("own command visible").state, m.state);
                     }
                     _ => assert!(got.is_err(), "status leaked {key:?}: {got:?}"),
@@ -208,9 +217,13 @@ pub fn check_ledger_ops(data: &[u8]) {
                 let got = ledger.transition(peer, &id, next, t);
                 match model.get_mut(&key) {
                     Some(m) if !rollback => {
+                        let before = m.state;
                         expire(m, t);
-                        clock = t; // a discovered expiry persists even when the transition is rejected
+                        process = t;
+                        // A discovered expiry persists even when the transition is rejected.
+                        if m.state != before { persisted = t; }
                         if spec_allows(m.state, next) && t < m.deadline {
+                            persisted = t;
                             m.state = next;
                             assert_eq!(got.expect("legal transition").state, next);
                         } else {
@@ -223,10 +236,12 @@ pub fn check_ledger_ops(data: &[u8]) {
         }
         // Cross-check every command the model knows, at the current time.
         for ((p, id), m) in model.iter_mut() {
+            let before = m.state;
             expire(m, now);
             let got = ledger.status(["peer-a", "peer-b"][*p], id, now).expect("known command");
             assert_eq!(got.state, m.state, "state drift for {p}/{id}");
-            clock = now;
+            process = now;
+            if m.state != before { persisted = now; }
         }
         let other = ledger.status("peer-c", "cmd-0", now);
         assert!(other.is_err(), "unknown peer sees a command");

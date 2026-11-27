@@ -76,9 +76,20 @@ class CommandLedger:
     written together with a clock mark at least as new as the time it used.
     """
 
-    def __init__(self, path: str, capacity: int = 10_000, *, now_ms: int):
+    def __init__(self, path: str, capacity: int = 10_000, *, now_ms: int,
+                 peer_capacity: int | None = None):
+        """``peer_capacity`` bounds the tombstones one principal may hold.
+
+        Tombstones are never evicted, so without a per-principal bound one
+        authenticated peer can fill the whole ledger and lock every other
+        peer out permanently. ``None`` keeps the old behaviour (bound = capacity).
+        """
         if type(capacity) is not int or capacity < 1:
             raise ValueError("capacity must be a positive integer")
+        peer_capacity = capacity if peer_capacity is None else peer_capacity
+        if type(peer_capacity) is not int or not 1 <= peer_capacity <= capacity:
+            raise ValueError("peer_capacity must be an integer in 1..capacity")
+        self.peer_capacity = peer_capacity
         if not _valid_clock(now_ms):
             raise ValueError("invalid clock")
         self.capacity = capacity
@@ -215,6 +226,11 @@ class CommandLedger:
             count = self._db.execute("SELECT COUNT(*) FROM mrp_commands").fetchone()[0]
             if count >= self.capacity:
                 raise LifecycleRejected("ledger capacity exhausted")
+            if self.peer_capacity < self.capacity:
+                held = self._db.execute(
+                    "SELECT COUNT(*) FROM mrp_commands WHERE peer = ?", (peer,)).fetchone()[0]
+                if held >= self.peer_capacity:
+                    raise LifecycleRejected("peer ledger quota exhausted")
             self._db.execute(
                 "INSERT INTO mrp_commands(peer, command_id, action, target, deadline_ms,"
                 " state, accepted_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

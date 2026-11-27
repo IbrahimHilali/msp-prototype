@@ -24,6 +24,7 @@ server, including on connections that are already open.
 CLI::
 
     python -m physical_protocols.credential_store DB revoke FINGERPRINT [REASON]
+    python -m physical_protocols.credential_store DB revoke-principal PRINCIPAL [REASON]
     python -m physical_protocols.credential_store DB rotate OLD NEW GRACE_MS
     python -m physical_protocols.credential_store DB resolve FINGERPRINT
     python -m physical_protocols.credential_store DB list
@@ -34,6 +35,8 @@ import sqlite3
 import sys
 import threading
 import time
+
+from .storage import harden
 
 MAX_FINGERPRINT_LENGTH = 128  # UTF-8 bytes; same bound as ledger peers
 MAX_REASON_LENGTH = 256
@@ -87,6 +90,8 @@ class CredentialStore:
         self._db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
         try:
             self._db.execute("PRAGMA busy_timeout=5000")
+            # Without EXTRA a power cut can roll back an acknowledged revocation.
+            harden(self._db)
             if self._db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise CredentialStoreCorrupted("credential store integrity check failed")
             self._db.execute("BEGIN IMMEDIATE")
@@ -195,6 +200,39 @@ class CredentialStore:
                 (fingerprint, effective, reason))
         self._write(apply, now_ms)
 
+    def revoke_principal(self, principal: str, now_ms: int | None = None,
+                         reason: str | None = None) -> list[str]:
+        """Revoke a principal and every certificate mapped to it, in one transaction.
+
+        ``revoke(fingerprint)`` only revokes that one certificate; after a
+        rotation the principal's *current* key is a different fingerprint, so
+        revoking the principal's original fingerprint alone would leave the
+        identity usable. Returns the revoked fingerprints, sorted.
+        """
+        now_ms = _now_ms() if now_ms is None else now_ms
+        if not _valid_text(principal, MAX_FINGERPRINT_LENGTH):
+            raise ValueError("invalid principal")
+        if reason is not None and not _valid_text(reason, MAX_REASON_LENGTH):
+            raise ValueError("invalid reason")
+
+        def apply(effective):
+            own = self._load(principal)
+            if own is not None and own.principal != principal:
+                raise ValueError("fingerprint is a rotated key; revoke its principal instead")
+            rows = self._db.execute(
+                "SELECT fingerprint FROM msp_credentials WHERE principal = ? OR fingerprint = ?",
+                (principal, principal)).fetchall()
+            fingerprints = sorted({principal, *(row[0] for row in rows)})
+            for fingerprint in fingerprints:
+                self._db.execute(
+                    "INSERT INTO msp_credentials(fingerprint, principal, not_after_ms, revoked_at_ms, reason) "
+                    "VALUES (?1, ?2, NULL, ?3, ?4) ON CONFLICT(fingerprint) DO UPDATE SET "
+                    "revoked_at_ms = COALESCE(revoked_at_ms, excluded.revoked_at_ms), "
+                    "reason = COALESCE(reason, excluded.reason)",
+                    (fingerprint, principal, effective, reason))
+            return fingerprints
+        return self._write(apply, now_ms)
+
     def rotate(self, old: str, new: str, grace_ms: int, now_ms: int | None = None) -> str:
         """Register ``new`` under ``old``'s principal; retire ``old`` after ``grace_ms``.
 
@@ -254,6 +292,9 @@ def main(argv=None) -> int:
             return 64
         if command == "revoke" and len(rest) in (1, 2):
             store.revoke(rest[0], reason=rest[1] if len(rest) == 2 else None)
+        elif command == "revoke-principal" and len(rest) in (1, 2):
+            revoked = store.revoke_principal(rest[0], reason=rest[1] if len(rest) == 2 else None)
+            print(json.dumps({"revoked": revoked}))
         elif command == "rotate" and len(rest) == 3:
             print(json.dumps({"principal": store.rotate(rest[0], rest[1], int(rest[2]))}))
         elif command == "resolve" and len(rest) == 1:

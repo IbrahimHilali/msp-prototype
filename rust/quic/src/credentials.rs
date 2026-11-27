@@ -83,6 +83,10 @@ impl CredentialStore {
 
     fn from_connection(mut db: Connection) -> io::Result<Self> {
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
+        // Without EXTRA a power cut can roll back an acknowledged revocation.
+        if !crate::storage::harden(&db).map_err(database)? {
+            return Err(corrupted("credential store durability settings refused"));
+        }
         let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(database)?;
         if integrity != "ok" { return Err(corrupted("credential store integrity check failed")); }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
@@ -135,6 +139,40 @@ impl CredentialStore {
                         reason = COALESCE(reason, excluded.reason)",
                        params![fingerprint, now, reason]).map_err(database)?;
             Ok(())
+        })
+    }
+
+    /// Revoke a principal and every certificate mapped to it, in one transaction.
+    ///
+    /// [`Self::revoke`] only revokes one certificate; after a rotation the
+    /// principal's current key has a different fingerprint, so revoking the
+    /// original fingerprint alone leaves the identity usable. Passing a rotated
+    /// key (a fingerprint whose principal is someone else) is refused.
+    /// Returns the revoked fingerprints, sorted. Same rule as Python.
+    pub fn revoke_principal(&self, principal: &str, now_ms: i64, reason: Option<&str>) -> io::Result<Vec<String>> {
+        if !bounded(principal, MAX_FINGERPRINT_BYTES) { return Err(invalid("invalid principal")); }
+        if reason.is_some_and(|r| !bounded(r, MAX_REASON_BYTES)) { return Err(invalid("invalid reason")); }
+        self.write(now_ms, |db, now| {
+            if load(db, principal)?.is_some_and(|r| r.principal != principal) {
+                return Err(invalid("fingerprint is a rotated key; revoke its principal instead"));
+            }
+            let mut fingerprints: Vec<String> = {
+                let mut stmt = db.prepare("SELECT fingerprint FROM msp_credentials WHERE principal = ?1")
+                    .map_err(database)?;
+                let rows = stmt.query_map(params![principal], |r| r.get(0)).map_err(database)?;
+                rows.collect::<Result<_, _>>().map_err(database)?
+            };
+            fingerprints.push(principal.to_owned());
+            fingerprints.sort();
+            fingerprints.dedup();
+            for fingerprint in &fingerprints {
+                db.execute("INSERT INTO msp_credentials(fingerprint, principal, not_after_ms, revoked_at_ms, reason) \
+                            VALUES (?1, ?2, NULL, ?3, ?4) ON CONFLICT(fingerprint) DO UPDATE SET \
+                            revoked_at_ms = COALESCE(revoked_at_ms, excluded.revoked_at_ms), \
+                            reason = COALESCE(reason, excluded.reason)",
+                           params![fingerprint, principal, now, reason]).map_err(database)?;
+            }
+            Ok(fingerprints)
         })
     }
 
@@ -213,6 +251,33 @@ mod tests {
         // Revoking the successor does not revive the predecessor.
         s.revoke("c", 2_002, None).unwrap();
         assert!(s.resolve("c", 2_003).is_err() && s.resolve("a", 2_003).is_err());
+    }
+
+    #[test]
+    fn store_is_opened_with_synchronous_extra() {
+        let path = temp();
+        let s = CredentialStore::open(&path).unwrap();
+        let level: i64 = s.db.lock().unwrap().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        assert_eq!(level, crate::storage::SYNCHRONOUS_EXTRA);
+        drop(s);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn revoking_a_principal_revokes_its_rotated_keys() {
+        let s = CredentialStore::in_memory().unwrap();
+        s.rotate("a", "b", 100, 1_000).unwrap();
+        s.rotate("b", "c", 100, 1_001).unwrap();
+        // Revoking only the original fingerprint leaves the current key usable.
+        s.revoke("a", 1_002, None).unwrap();
+        assert_eq!(s.resolve("c", 1_003).unwrap(), "a");
+        assert_eq!(s.revoke_principal("b", 1_003, None).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(s.revoke_principal("a", 1_004, Some("lost device")).unwrap(), ["a", "b", "c"]);
+        for fp in ["a", "b", "c"] { assert!(s.resolve(fp, 1_005).is_err(), "{fp}"); }
+        // A principal never seen before is recorded as revoked too.
+        assert_eq!(s.revoke_principal("z", 1_006, None).unwrap(), ["z"]);
+        assert!(s.resolve("z", 1_007).is_err());
+        assert!(s.rotate("z", "y", 0, 1_008).is_err());
     }
 
     #[test]

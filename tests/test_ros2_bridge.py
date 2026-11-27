@@ -168,8 +168,11 @@ class RosToMrpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_queue_bound_rejects_as_busy(self):
         for i in range(3):
-            self.command(op("status", f"s{i}"))
+            self.command(submit(f"s{i}"))
         self.assertEqual(statuses(self.graph)[-1]["reason"], "busy")
+        self.assertEqual(await self.bridge.pump(), 2)
+        self.command(op("status", "s2"))  # rejected as busy, so never owned
+        self.assertEqual(statuses(self.graph)[-1]["reason"], "unknown")
 
     async def test_tracking_bound_rejects_new_submits(self):
         for i in range(3):
@@ -180,18 +183,60 @@ class RosToMrpTests(unittest.IsolatedAsyncioTestCase):
                                                     "state": "rejected", "reason": "busy"})
 
     async def test_forwarded_envelope_is_reserialized(self):
+        self.command(submit("c9"))
         self.command('{ "command_id" : "c9", "op" : "status" }')
         await self.bridge.pump()
-        self.assertEqual(self.client.sent, [{"op": "status", "command_id": "c9"}])
+        self.assertEqual(self.client.sent[-1], {"op": "status", "command_id": "c9"})
 
     async def test_server_rejection_and_unavailability(self):
+        self.command(submit("x"))
+        self.command(submit("y"))
+        await self.bridge.pump()
         self.client.fail = LifecycleRequestRejected("closed")
         self.command(op("status", "x"))
         await self.bridge.pump()
         self.client.fail = ConnectionRefusedError()
         self.command(op("status", "y"))
         await self.bridge.pump()
-        self.assertEqual([s["reason"] for s in statuses(self.graph)], ["server", "unavailable"])
+        self.assertEqual([s.get("reason") for s in statuses(self.graph)][2:], ["server", "unavailable"])
+        # A server rejection forgets the command; an unavailable status keeps it.
+        self.client.fail = None
+        self.command(op("status", "x"))
+        self.command(op("status", "y"))
+        await self.bridge.pump()
+        self.assertEqual([s.get("reason") for s in statuses(self.graph)][4:], ["unknown", None])
+
+    async def test_status_and_cancel_only_for_commands_this_bridge_submitted(self):
+        # Another client of the same bridge certificate (or a guessed ID) must
+        # not be observable or cancellable from the unauthenticated ROS graph.
+        self.client.states["foreign"] = "accepted"
+        self.command(op("status", "foreign"))
+        self.command(op("cancel", "foreign"))
+        self.assertEqual([s["reason"] for s in statuses(self.graph)], ["unknown", "unknown"])
+        self.assertEqual(await self.bridge.pump(), 0)
+        self.assertEqual(self.client.sent, [])
+
+    async def test_duplicate_submit_is_rejected_locally(self):
+        self.command(submit("d1"))
+        self.command(submit("d1"))
+        self.assertEqual(statuses(self.graph)[-1]["reason"], "duplicate")
+        self.assertEqual(await self.bridge.pump(), 1)
+        self.assertEqual(self.bridge.tracked, 1)  # the original is still tracked
+
+    async def test_stop_is_not_cancellable_from_ros_by_default(self):
+        graph, client = InMemoryGraph(), FakeClient()
+        RosToMrp(graph, client, allowed=[("inspect", "sim-room"), ("stop", "sim-room")])
+        command = graph.publisher("mrp/command")
+        command(submit("s1", name="stop"))
+        command(op("cancel", "s1"))
+        self.assertEqual(statuses(graph)[-1], {"command_id": "s1", "op": "cancel",
+                                               "state": "rejected", "reason": "not_allowed"})
+        graph2, client2 = InMemoryGraph(), FakeClient()
+        bridge = RosToMrp(graph2, client2, allowed=[("stop", "sim-room")], cancellable=["stop"])
+        graph2.publisher("mrp/command")(submit("s1", name="stop"))
+        graph2.publisher("mrp/command")(op("cancel", "s1"))
+        self.assertEqual(await bridge.pump(), 2)
+        self.assertEqual(statuses(graph2)[-1]["state"], "cancelled")
 
     async def test_poll_publishes_only_changes_and_untracks_terminal(self):
         self.command(submit("p1"))
@@ -221,7 +266,8 @@ class RosToMrpTests(unittest.IsolatedAsyncioTestCase):
     def test_configuration_is_validated(self):
         for kwargs in ({"allowed": []}, {"allowed": [("move", "x")]}, {"allowed": [("stop", "")]},
                        {"allowed": [("stop", "x")], "max_pending": 0},
-                       {"allowed": [("stop", "x")], "max_lifetime_ms": 300_001}):
+                       {"allowed": [("stop", "x")], "max_lifetime_ms": 300_001},
+                       {"allowed": [("inspect", "x")], "cancellable": ["stop"]}):
             with self.assertRaises(ValueError):
                 RosToMrp(InMemoryGraph(), FakeClient(), **kwargs)
 
