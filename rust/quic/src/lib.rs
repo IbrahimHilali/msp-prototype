@@ -11,6 +11,9 @@ pub mod lifecycle;
 pub mod msp;
 pub mod strict_json;
 pub mod replay;
+pub mod network;
+#[cfg(unix)]
+pub mod uds;
 use replay::{ReplayLedger, unix_time_ms};
 use lifecycle::{CommandLedger, CommandRecord, Envelope, parse_envelope};
 
@@ -39,7 +42,7 @@ fn roots(ca: &Path) -> io::Result<RootCertStore> {
     Ok(store)
 }
 
-fn invalid(e: impl std::fmt::Display) -> io::Error {
+pub(crate) fn invalid(e: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e.to_string())
 }
 
@@ -270,7 +273,7 @@ pub const LIFECYCLE_REJECTED: u32 = 1;
 /// Application close code sent after [`MAX_REQUESTS_PER_CONNECTION`] requests.
 pub const LIFECYCLE_REQUEST_LIMIT: u32 = 2;
 
-fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabilities,
+pub(crate) fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabilities,
                       ledger: &CommandLedger, now_ms: i64) -> io::Result<CommandRecord> {
     // A revoked certificate may not submit, observe or cancel anything.
     policy.check_not_revoked(peer)?;
