@@ -18,7 +18,7 @@ use mpcc_core::{decode, encode, Frame, HEADER_SIZE, MAX_PAYLOAD};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{UnixListener, UnixStream}};
 use crate::{Capabilities, IO_TIMEOUT, MAX_OBSERVATIONS_PER_CONNECTION, MAX_REQUESTS_PER_CONNECTION,
             dispatch_lifecycle, invalid, lifecycle::{parse_envelope, CommandLedger}, msp::ObservationReceiver,
-            replay::unix_time_ms};
+            replay::unix_time_ms, safety::StopRouter};
 
 pub const UNIX_IDENTITY_PREFIX: &str = "unix-uid:";
 /// `sockaddr_un.sun_path` is 108 bytes on Linux, including the terminating NUL.
@@ -147,8 +147,21 @@ pub async fn write_frame(stream: &mut UnixStream, frame: &Frame) -> io::Result<(
 /// Identity is the kernel-reported peer UID. Returns `Ok(n)` when the peer
 /// disconnects cleanly after `n` answered requests or the request bound is
 /// reached; any rejection shuts the socket without a reply and returns the error.
-pub async fn handle_lifecycle_unix(mut stream: UnixStream, peers: &UnixPeerPolicy,
+pub async fn handle_lifecycle_unix(stream: UnixStream, peers: &UnixPeerPolicy,
                                    policy: &Capabilities, ledger: &CommandLedger) -> io::Result<usize> {
+    serve_lifecycle_unix(stream, peers, policy, ledger, None).await
+}
+
+/// [`handle_lifecycle_unix`] with every authorized `stop` routed to the
+/// safety supervisors in `stops` before the ledger is consulted.
+pub async fn handle_supervised_lifecycle_unix(stream: UnixStream, peers: &UnixPeerPolicy,
+                                              policy: &Capabilities, ledger: &CommandLedger,
+                                              stops: &StopRouter) -> io::Result<usize> {
+    serve_lifecycle_unix(stream, peers, policy, ledger, Some(stops)).await
+}
+
+async fn serve_lifecycle_unix(mut stream: UnixStream, peers: &UnixPeerPolicy, policy: &Capabilities,
+                              ledger: &CommandLedger, stops: Option<&StopRouter>) -> io::Result<usize> {
     let result = async {
         let peer = peers.identify(&stream)?;
         let mut answered = 0;
@@ -156,7 +169,7 @@ pub async fn handle_lifecycle_unix(mut stream: UnixStream, peers: &UnixPeerPolic
             let Some(request) = read_frame(&mut stream).await? else { return Ok(answered) };
             if request.kind != 2 { return Err(invalid("ACTION_REQUEST required")); }
             let envelope = parse_envelope(&request.payload)?;
-            let record = dispatch_lifecycle(&peer, envelope, policy, ledger, unix_time_ms()?)?;
+            let record = dispatch_lifecycle(&peer, envelope, policy, ledger, stops, unix_time_ms()?)?;
             write_frame(&mut stream, &Frame {
                 kind: 3, stream_id: request.stream_id, sequence: request.sequence,
                 payload: record.reply_payload(),

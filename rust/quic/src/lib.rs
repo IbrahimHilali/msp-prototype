@@ -9,6 +9,7 @@ use rustls::{pki_types::{CertificateDer, PrivateKeyDer}, RootCertStore};
 use sha2::{Digest, Sha256};
 pub mod credentials;
 pub mod lifecycle;
+pub mod safety;
 pub mod rotation;
 pub mod msp;
 pub mod strict_json;
@@ -318,7 +319,8 @@ pub const LIFECYCLE_REJECTED: u32 = 1;
 pub const LIFECYCLE_REQUEST_LIMIT: u32 = 2;
 
 pub(crate) fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabilities,
-                      ledger: &CommandLedger, now_ms: i64) -> io::Result<CommandRecord> {
+                      ledger: &CommandLedger, stops: Option<&safety::StopRouter>,
+                      now_ms: i64) -> io::Result<CommandRecord> {
     // A revoked or retired certificate may not submit, observe or cancel
     // anything. Commands belong to the principal, so they stay visible to the
     // peer across a key rotation.
@@ -326,6 +328,15 @@ pub(crate) fn dispatch_lifecycle(peer: &str, envelope: Envelope, policy: &Capabi
     match envelope {
         Envelope::Submit { command_id, deadline_ms, action, target } => {
             policy.authorize(peer, &action, &target)?;
+            // An authorized stop reaches the safety supervisor before the
+            // ledger, so a full ledger, duplicate ID, expired deadline or
+            // clock rollback can never block it.
+            if action == "stop" {
+                if let Some(stops) = stops {
+                    let source: String = format!("mrp:{peer}").chars().take(20).collect();
+                    stops.stop(&source, &target);
+                }
+            }
             ledger.submit(&owner, &command_id, &action, &target, deadline_ms, now_ms)
         }
         Envelope::Status { command_id } => ledger.status(&owner, &command_id, now_ms),
@@ -346,6 +357,27 @@ pub async fn handle_lifecycle_connection(
     policy: &Capabilities,
     ledger: &CommandLedger,
 ) -> io::Result<usize> {
+    serve_lifecycle(connection, policy, ledger, None).await
+}
+
+/// [`handle_lifecycle_connection`] with every authorized `stop` routed to
+/// the safety supervisors in `stops` before the ledger is consulted.
+/// See `docs/safety/hardware-safety-supervisor.md`.
+pub async fn handle_supervised_lifecycle_connection(
+    connection: &Connection,
+    policy: &Capabilities,
+    ledger: &CommandLedger,
+    stops: &safety::StopRouter,
+) -> io::Result<usize> {
+    serve_lifecycle(connection, policy, ledger, Some(stops)).await
+}
+
+async fn serve_lifecycle(
+    connection: &Connection,
+    policy: &Capabilities,
+    ledger: &CommandLedger,
+    stops: Option<&safety::StopRouter>,
+) -> io::Result<usize> {
     let result = async {
         let peer = verified_peer_fingerprint(connection)?;
         let mut answered = 0;
@@ -357,7 +389,7 @@ pub async fn handle_lifecycle_connection(
             };
             if request.kind != 2 { return Err(invalid("ACTION_REQUEST required")); }
             let envelope = parse_envelope(&request.payload)?;
-            let record = dispatch_lifecycle(&peer, envelope, policy, ledger, unix_time_ms()?)?;
+            let record = dispatch_lifecycle(&peer, envelope, policy, ledger, stops, unix_time_ms()?)?;
             send_frame(connection, &Frame {
                 kind: 3, stream_id: request.stream_id, sequence: request.sequence,
                 payload: record.reply_payload(),
