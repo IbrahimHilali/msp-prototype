@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Local release gate. Runs every CI gate, then release builds, a lockfile
 # drift check, repeated network tests to catch flakiness, power-loss fault
-# injection and (when nightly + cargo-fuzz are installed) a short fuzzing run.
+# injection, a quick benchmark run (harness smoke test, not a performance
+# gate) and (when nightly + cargo-fuzz are installed) a short fuzzing run.
 # Usage: FUZZ_SECONDS=20 bash scripts/release-check.sh [REPEATS]   (default 3)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -46,4 +47,7 @@ else
   echo "== coverage-guided fuzzing skipped (needs nightly + cargo-fuzz, or FUZZ_SECONDS=0)"
 fi
 
-echo "Release gate passed: CI gates, release builds, lockfiles, ${repeats}x network repeat, fault injection, fuzzing."
+echo "== benchmark smoke run"
+bash scripts/bench.sh --quick > /dev/null
+
+echo "Release gate passed: CI gates, release builds, lockfiles, ${repeats}x network repeat, fault injection, fuzzing, benchmark smoke run."

@@ -68,8 +68,12 @@ class CommandLedger:
     """SQLite ledger keyed by (verified certificate fingerprint, command ID).
 
     All accepted IDs are retained as tombstones; capacity exhaustion fails closed
-    instead of silently evicting old IDs. A persisted clock high-water mark
-    rejects wall-clock rollback, including across restarts.
+    instead of silently evicting old IDs. A clock high-water mark rejects
+    wall-clock rollback, including across restarts: it is checked against the
+    maximum of the persisted mark and an in-process mark, and it is persisted
+    in every transaction that changes ledger state (plus at open). Read-only
+    requests therefore cost no disk write, while every persisted state was
+    written together with a clock mark at least as new as the time it used.
     """
 
     def __init__(self, path: str, capacity: int = 10_000, *, now_ms: int):
@@ -78,6 +82,7 @@ class CommandLedger:
         if not _valid_clock(now_ms):
             raise ValueError("invalid clock")
         self.capacity = capacity
+        self._high_water = -1
         self._lock = threading.Lock()
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         try:
@@ -106,16 +111,22 @@ class CommandLedger:
             raise
 
     # -- internal helpers -------------------------------------------------
-    def _advance_clock(self, now_ms: int):
+    def _check_clock(self, now_ms: int):
+        """Reject rollback against the persisted and in-process marks; return the persisted one."""
         if not _valid_clock(now_ms):
             raise LifecycleRejected("invalid clock")
         row = self._db.execute("SELECT last_seen_ms FROM mrp_clock WHERE singleton = 1").fetchone()
-        if row is not None and now_ms < row[0]:
+        persisted = None if row is None else row[0]
+        if now_ms < max(self._high_water, -1 if persisted is None else persisted):
             raise LifecycleRejected("clock rollback detected")
-        self._db.execute(
-            "INSERT INTO mrp_clock(singleton, last_seen_ms) VALUES (1, ?) "
-            "ON CONFLICT(singleton) DO UPDATE SET last_seen_ms = excluded.last_seen_ms",
-            (now_ms,))
+        return persisted
+
+    def _persist_clock(self, now_ms: int, persisted):
+        if persisted is None or now_ms > persisted:
+            self._db.execute(
+                "INSERT INTO mrp_clock(singleton, last_seen_ms) VALUES (1, ?) "
+                "ON CONFLICT(singleton) DO UPDATE SET last_seen_ms = excluded.last_seen_ms",
+                (now_ms,))
 
     @staticmethod
     def _record(row) -> CommandRecord:
@@ -150,17 +161,22 @@ class CommandLedger:
             return self._store_state(record, CommandState.EXPIRED, now_ms)
         return record
 
-    def _transaction(self, now_ms, body):
+    def _transaction(self, now_ms, body, *, persist_clock=False):
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                self._advance_clock(now_ms)
+                persisted = self._check_clock(now_ms)
+                changes = self._db.total_changes
                 result = body()
+                # Any state change is written together with its clock mark.
+                if persist_clock or self._db.total_changes != changes:
+                    self._persist_clock(now_ms, persisted)
                 self._db.execute("COMMIT")
-                return result
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
+            self._high_water = max(self._high_water, now_ms)
+            return result
 
     def _recover(self, now_ms: int):
         def body():
@@ -179,7 +195,7 @@ class CommandLedger:
                     "SELECT peer, command_id, action, target, deadline_ms, state,"
                     " accepted_at_ms, updated_at_ms FROM mrp_commands").fetchall():
                 self._record(row)
-        self._transaction(now_ms, body)
+        self._transaction(now_ms, body, persist_clock=True)
 
     # -- public API -------------------------------------------------------
     def submit(self, peer: str, command_id: str, action: str, target: str,
