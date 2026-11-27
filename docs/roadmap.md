@@ -8,8 +8,8 @@
 | I1 | Python MPCC framing + loopback demo | Implemented and verified locally |
 | I2 | Rust MPCC codec, golden vectors, cross-language differential suite | Implemented; golden vectors, generated frames and seeded mutation fuzzing agree Python↔Rust |
 | I3 | Python incremental decoder and MSP latest-value subscription | Implemented; queue-level tests pass |
-| I4 | Secure remote QUIC/TLS 1.3, authenticated peers | Implemented for loopback (quinn/rustls, mTLS, no 0-RTT, ALPN pinned); negative tests pass |
-| I5 | Unix domain sockets, optional shared memory with isolation | Not implemented |
+| I4 | Secure remote QUIC/TLS 1.3, authenticated peers | Implemented (quinn/rustls, mTLS, no 0-RTT, ALPN pinned). Loopback by default; opt-in non-loopback via `network::NetworkScope` (CIDR allowlist, Retry address validation, no migration), tested on a real host address |
+| I5 | Unix domain sockets, optional shared memory with isolation | Unix sockets implemented in Python and Rust: kernel peer-credential UID allowlist, `unix-uid:<uid>` identity, 0600 socket, full MRP lifecycle and MSP streams, Python↔Rust interop. Shared memory not implemented |
 | I6 | Capability authorization, replay/duplicate protection, key lifecycle | Certificate-bound grants, durable revocation and zero-downtime key rotation shared Python↔Rust ([key-rotation-revocation](security/key-rotation-revocation.md)), X.509 CRL checks with hot reload in both stacks, durable tombstoned replay ledger, clock-rollback guard. OCSP not implemented |
 | I7 | MSP schema/time/quality and bounded end-to-end flow control | Strict observation schema, durable per-certificate sequence/timestamp high-water over mTLS and QUIC. Quality fields and flow control not implemented |
 | I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Durable submit/status/cancel over mTLS and QUIC with restart recovery, shared ledger format. Hardware safety supervision not implemented |
@@ -65,3 +65,11 @@ No secure transport, real actuator control, or comparative performance improveme
 - **Local evidence:** three golden vectors matched Python `struct.pack` (3/3).
 - **Not verified:** Rust compilation, GitHub Actions outcome, complete Python test suite, TLS integration test pass, coverage-guided fuzzing.
 - **Still missing:** authenticated Rust QUIC, replay-safe durable command lifecycle, production key lifecycle, independent hardware safety, benchmarks.
+
+## Transport completeness checkpoint — 2026-11-26
+
+- Unix domain socket transport ([spec](spec/mpcc-unix-socket-v0.1.md)) in Python and Rust with kernel peer-credential authentication, serving the durable MRP lifecycle (submit/status/cancel, restart recovery, replay rejection) and MSP streams (durable high-water marks).
+- Python↔Rust interop over one socket path and one SQLite ledger, in both directions.
+- Opt-in non-loopback QUIC ([details](security/rust-quic-experimental.md#opt-in-non-loopback-quic-2026-11-26)).
+- Verified locally with `bash scripts/release-check.sh`, which now also repeats the Unix socket tests.
+- Not done: shared memory, per-process identity binding, multi-host or NAT testing.

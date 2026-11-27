@@ -1,4 +1,8 @@
-"""Receive one simulation observation per loopback mTLS/TCP connection."""
+"""Receive simulation observations over loopback mTLS/TCP or a local Unix socket.
+
+mTLS carries one observation per connection; a Unix socket session carries up
+to ``MAX_OBSERVATIONS_PER_SESSION`` frames from one kernel-identified publisher.
+"""
 import asyncio
 from collections.abc import Mapping
 
@@ -9,6 +13,9 @@ from .profiles import Observation
 from .observation_store import ObservationStateStore
 from .sensor_stream import SensorStream
 from .tls_transport import server_context, verified_peer_fingerprint
+from .unix_transport import UnixPeerPolicy, start_unix_server
+
+MAX_OBSERVATIONS_PER_SESSION = 1024
 
 
 class ObservationReceiver:
@@ -83,11 +90,26 @@ class ObservationReceiver:
                 asyncio.TimeoutError, OSError):
             pass
         finally:
-            writer.close()
-            try:
-                await asyncio.wait_for(writer.wait_closed(), timeout=5)
-            except (OSError, asyncio.TimeoutError):
-                pass
+            await _close(writer)
+
+    async def _handle_unix(self, reader, writer, peers):
+        """Accept up to MAX_OBSERVATIONS_PER_SESSION frames from one local publisher.
+
+        Identity is the kernel-reported UID. The first rejected frame ends the
+        session silently; earlier accepted frames stay accepted.
+        """
+        try:
+            peer = peers.identify(writer)
+            for _ in range(MAX_OBSERVATIONS_PER_SESSION):
+                try:
+                    frame = await asyncio.wait_for(read_frame(reader), timeout=5)
+                except asyncio.IncompleteReadError:
+                    return  # clean disconnect between frames
+                self._accept(peer, frame)
+        except (PermissionError, ValueError, asyncio.TimeoutError, OSError):
+            pass
+        finally:
+            await _close(writer)
 
     async def serve(self, host: str, port: int, certfile: str = None, keyfile: str = None,
                     cafile: str = None, *, tls=None):
@@ -97,3 +119,19 @@ class ObservationReceiver:
             self._handle, host, port, ssl=tls or server_context(certfile, keyfile, cafile),
             ssl_handshake_timeout=5, limit=64 * 1024,
         )
+
+    async def serve_unix(self, path: str, allowed_uids):
+        """Receive observations on a local Unix socket (mode 0600).
+
+        Grants use the ``unix-uid:<uid>`` identity of the publishing process.
+        """
+        peers = UnixPeerPolicy(allowed_uids)
+        return await start_unix_server(lambda r, w: self._handle_unix(r, w, peers), path)
+
+
+async def _close(writer):
+    writer.close()
+    try:
+        await asyncio.wait_for(writer.wait_closed(), timeout=5)
+    except (OSError, asyncio.TimeoutError):
+        pass
