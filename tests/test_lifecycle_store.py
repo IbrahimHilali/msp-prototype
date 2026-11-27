@@ -89,6 +89,39 @@ class CommandLedgerTests(unittest.TestCase):
             CommandLedger(self.path, capacity=3, now_ms=NOW + 100)
         self.ledger = CommandLedger(self.path, capacity=3, now_ms=NOW + 600)
 
+    def persisted_clock(self):
+        with sqlite3.connect(self.path) as db:
+            return db.execute("SELECT last_seen_ms FROM mrp_clock").fetchone()[0]
+
+    def test_read_only_status_does_not_write_but_still_guards_rollback(self):
+        self.submit(now=NOW + 10)
+        self.assertEqual(self.persisted_clock(), NOW + 10)
+        self.ledger.status("peer-a", "cmd-1", now_ms=NOW + 500)
+        self.assertEqual(self.persisted_clock(), NOW + 10)  # no disk write for a plain read
+        # In-process rollback below the newest read is still rejected, for reads and writes.
+        with self.assertRaises(LifecycleRejected):
+            self.ledger.status("peer-a", "cmd-1", now_ms=NOW + 499)
+        with self.assertRaises(LifecycleRejected):
+            self.submit(ident="cmd-2", now=NOW + 499, deadline=NOW + 60_000)
+        # The next state change persists the newest clock.
+        self.submit(ident="cmd-3", now=NOW + 600, deadline=NOW + 60_000)
+        self.assertEqual(self.persisted_clock(), NOW + 600)
+
+    def test_expiry_discovered_by_a_read_persists_the_clock(self):
+        self.submit(deadline=NOW + 100)
+        self.assertEqual(self.ledger.status("peer-a", "cmd-1", now_ms=NOW + 200).state, CommandState.EXPIRED)
+        self.assertEqual(self.persisted_clock(), NOW + 200)
+        self.ledger.close()
+        with self.assertRaises(LifecycleRejected):
+            CommandLedger(self.path, capacity=3, now_ms=NOW + 150)
+        self.ledger = CommandLedger(self.path, capacity=3, now_ms=NOW + 200)
+
+    def test_rejected_requests_do_not_advance_the_clock(self):
+        self.submit(now=NOW + 10)
+        with self.assertRaises(LifecycleRejected):
+            self.ledger.status("peer-a", "missing", now_ms=NOW + 900)
+        self.ledger.status("peer-a", "cmd-1", now_ms=NOW + 20)
+
     def test_restart_keeps_accepted_and_fails_running(self):
         self.submit(ident="queued")
         self.submit(ident="active")

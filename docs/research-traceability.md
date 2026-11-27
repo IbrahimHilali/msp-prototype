@@ -10,7 +10,7 @@ Source of architectural decisions: https://github.com/IbrahimHilali/model-sensor
 | R3 per-action capability policy | `src/physical_protocols/authorization.py` | Isolated prototype, no authenticated identity |
 | R4 latest-value semantics | `src/physical_protocols/subscription.py` | Prototype; end-to-end resource bounds unverified |
 | R5 MRP deadline/dedup authorization | `src/physical_protocols/command_guard.py` | Simulated guard, no physical actuation |
-| R6 fault/security negative cases | `tests/test_command_guard.py`, `tests/test_authorization.py` | Partial unit coverage |
+| R6 fault/security negative cases | `tests/test_command_guard.py`, `tests/test_authorization.py`, `rust/fuzz/` (cargo-fuzz + power-loss VFS), `tests/test_crash_recovery.py`, `tests/test_python_fuzz_oracles.py` | Coverage-guided fuzzing and power-loss/process-crash injection; see [fault injection](security/fault-injection.md) |
 | R7 middleware comparisons | research benchmark plan | No measurements |
 | R8 Rust vs SIMD vs assembly | ADR-0002 | Policy only |
 | R9 ROS 2 adapter | none | Not started |

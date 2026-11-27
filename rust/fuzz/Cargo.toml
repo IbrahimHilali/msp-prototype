@@ -1,0 +1,72 @@
+[package]
+name = "mpcc-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Coverage-guided fuzz targets and power-loss fault injection for MPCC (test-only)"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mpcc-core = { path = ".." }
+mpcc-quic = { path = "../quic" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# Keep this crate out of any parent workspace.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observation"
+path = "fuzz_targets/observation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sensor_stream"
+path = "fuzz_targets/sensor_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ledger_ops"
+path = "fuzz_targets/ledger_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "power_loss"
+path = "fuzz_targets/power_loss.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ledger_file"
+path = "fuzz_targets/ledger_file.rs"
+test = false
+doc = false
+bench = false

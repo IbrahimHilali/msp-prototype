@@ -6,10 +6,11 @@
 //!
 //! Replay admission and lifecycle state are one row written in one IMMEDIATE
 //! transaction. IDs are retained as tombstones, capacity fails closed, a
-//! persisted clock high-water mark rejects rollback, and an unreadable or
+//! clock high-water mark (persisted with every state change and at open, and
+//! also tracked in process) rejects rollback, and an unreadable or
 //! inconsistent database fails closed at open. On reopen, `running` becomes
 //! `failed` (outcome unknown) and overdue non-terminal commands become `expired`.
-use std::{io, path::Path, sync::Mutex};
+use std::{io, path::Path, sync::{atomic::{AtomicI64, Ordering}, Mutex}};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use crate::strict_json::UniqueKeys;
 
@@ -101,7 +102,7 @@ fn checked((record, bad_state): (CommandRecord, Option<String>)) -> io::Result<C
     Ok(record)
 }
 
-pub struct CommandLedger { db: Mutex<Connection>, capacity: i64 }
+pub struct CommandLedger { db: Mutex<Connection>, capacity: i64, high_water: AtomicI64 }
 
 impl CommandLedger {
     pub fn open(path: &Path, capacity: i64, now_ms: i64) -> io::Result<Self> {
@@ -109,6 +110,9 @@ impl CommandLedger {
         if now_ms < 0 { return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid clock")); }
         let db = Connection::open(path).map_err(database)?;
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(database)?;
+        if !crate::storage::harden(&db).map_err(database)? {
+            return Err(io::Error::other("ledger durability settings refused"));
+        }
         let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .map_err(|_| corrupted("ledger unreadable"))?;
         if integrity != "ok" { return Err(corrupted("ledger integrity check failed")); }
@@ -123,24 +127,37 @@ impl CommandLedger {
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                 last_seen_ms INTEGER NOT NULL);"
         ).map_err(|_| corrupted("ledger unreadable"))?;
-        let ledger = Self { db: Mutex::new(db), capacity };
+        let ledger = Self { db: Mutex::new(db), capacity, high_water: AtomicI64::new(-1) };
         ledger.recover(now_ms)?;
         Ok(ledger)
     }
 
     fn transaction<T>(&self, now_ms: i64,
                       body: impl FnOnce(&rusqlite::Transaction<'_>) -> io::Result<T>) -> io::Result<T> {
+        self.transaction_with(now_ms, false, body)
+    }
+
+    /// Check the clock against the persisted and in-process high-water marks,
+    /// run `body`, and persist the clock mark whenever `body` changed state
+    /// (or `persist_clock` is set). Read-only requests write nothing to disk.
+    fn transaction_with<T>(&self, now_ms: i64, persist_clock: bool,
+                           body: impl FnOnce(&rusqlite::Transaction<'_>) -> io::Result<T>) -> io::Result<T> {
         if now_ms < 0 { return Err(rejected("invalid clock")); }
         let mut db = self.db.lock().map_err(|_| io::Error::other("lifecycle mutex poisoned"))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
-        let last: Option<i64> = tx.query_row("SELECT last_seen_ms FROM mrp_clock WHERE singleton = 1",
-                                             [], |r| r.get(0)).optional().map_err(database)?;
-        if last.is_some_and(|previous| now_ms < previous) { return Err(rejected("clock rollback detected")); }
-        tx.execute("INSERT INTO mrp_clock(singleton, last_seen_ms) VALUES (1, ?1) \
-                    ON CONFLICT(singleton) DO UPDATE SET last_seen_ms = excluded.last_seen_ms",
-                   params![now_ms]).map_err(database)?;
+        let persisted: Option<i64> = tx.query_row("SELECT last_seen_ms FROM mrp_clock WHERE singleton = 1",
+                                                  [], |r| r.get(0)).optional().map_err(database)?;
+        let floor = persisted.unwrap_or(-1).max(self.high_water.load(Ordering::SeqCst));
+        if now_ms < floor { return Err(rejected("clock rollback detected")); }
+        let changes = tx.total_changes();
         let result = body(&tx)?;
+        if (persist_clock || tx.total_changes() != changes) && persisted.is_none_or(|p| now_ms > p) {
+            tx.execute("INSERT INTO mrp_clock(singleton, last_seen_ms) VALUES (1, ?1) \
+                        ON CONFLICT(singleton) DO UPDATE SET last_seen_ms = excluded.last_seen_ms",
+                       params![now_ms]).map_err(database)?;
+        }
         tx.commit().map_err(database)?;
+        self.high_water.fetch_max(now_ms, Ordering::SeqCst);
         Ok(result)
     }
 
@@ -167,7 +184,7 @@ impl CommandLedger {
     }
 
     fn recover(&self, now_ms: i64) -> io::Result<()> {
-        self.transaction(now_ms, |tx| {
+        self.transaction_with(now_ms, true, |tx| {
             let rows: Vec<_> = {
                 let mut stmt = tx.prepare(SELECT).map_err(database)?;
                 let mapped = stmt.query_map([], row_to_record).map_err(database)?;
@@ -342,6 +359,34 @@ mod tests {
         assert_eq!(l.status("peer-a", "x", NOW + 10).unwrap().state, CommandState::Expired);
         assert!(submit(&l, "x", NOW + 60_000, NOW + 100).is_err());
         assert!(l.cancel("peer-a", "x", NOW + 101).is_err());
+    }
+
+    fn persisted_clock(path: &std::path::Path) -> i64 {
+        Connection::open(path).unwrap()
+            .query_row("SELECT last_seen_ms FROM mrp_clock", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn read_only_status_skips_the_write_but_guards_rollback() {
+        let path = temp_path("clock");
+        {
+            let l = CommandLedger::open(&path, 10, NOW).unwrap();
+            submit(&l, "a", NOW + 60_000, NOW + 10).unwrap();
+            l.status("peer-a", "a", NOW + 500).unwrap();
+            assert_eq!(persisted_clock(&path), NOW + 10);
+            assert!(l.status("peer-a", "a", NOW + 499).is_err());
+            assert!(submit(&l, "b", NOW + 60_000, NOW + 499).is_err());
+            assert!(l.status("peer-a", "missing", NOW + 900).is_err());
+            l.status("peer-a", "a", NOW + 501).unwrap(); // a rejected request did not advance the clock
+            submit(&l, "c", NOW + 60_000, NOW + 600).unwrap();
+            assert_eq!(persisted_clock(&path), NOW + 600);
+            submit(&l, "d", NOW + 700, NOW + 650).unwrap();
+            assert_eq!(l.status("peer-a", "d", NOW + 800).unwrap().state, CommandState::Expired);
+            assert_eq!(persisted_clock(&path), NOW + 800);
+        }
+        assert!(CommandLedger::open(&path, 10, NOW + 799).is_err());
+        CommandLedger::open(&path, 10, NOW + 800).unwrap();
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
