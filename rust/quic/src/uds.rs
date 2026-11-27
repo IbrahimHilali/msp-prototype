@@ -120,11 +120,19 @@ impl Drop for UnixSocketServer {
 }
 
 /// Read one frame. `Ok(None)` is a clean end of stream between frames.
+///
+/// The whole frame must arrive within one [`IO_TIMEOUT`], so a slow peer
+/// cannot hold the connection by trickling bytes.
 pub async fn read_frame(stream: &mut UnixStream) -> io::Result<Option<Frame>> {
+    tokio::time::timeout(IO_TIMEOUT, read_frame_untimed(stream)).await
+        .map_err(|_| invalid("MPCC frame read timed out"))?
+}
+
+async fn read_frame_untimed(stream: &mut UnixStream) -> io::Result<Option<Frame>> {
     let mut header = [0u8; HEADER_SIZE];
-    let first = tokio::time::timeout(IO_TIMEOUT, stream.read(&mut header)).await.map_err(invalid)??;
+    let first = stream.read(&mut header).await?;
     if first == 0 { return Ok(None); }
-    tokio::time::timeout(IO_TIMEOUT, stream.read_exact(&mut header[first..])).await.map_err(invalid)??;
+    stream.read_exact(&mut header[first..]).await?;
     if &header[..4] != b"MPCC" || header[4] != 1 || !(1..=4).contains(&header[5]) {
         return Err(invalid("invalid MPCC header"));
     }
@@ -133,7 +141,7 @@ pub async fn read_frame(stream: &mut UnixStream) -> io::Result<Option<Frame>> {
     let mut bytes = Vec::with_capacity(HEADER_SIZE + size);
     bytes.extend_from_slice(&header);
     bytes.resize(HEADER_SIZE + size, 0);
-    tokio::time::timeout(IO_TIMEOUT, stream.read_exact(&mut bytes[HEADER_SIZE..])).await.map_err(invalid)??;
+    stream.read_exact(&mut bytes[HEADER_SIZE..]).await?;
     decode(&bytes).map(Some).map_err(|e| invalid(format!("{e:?}")))
 }
 
@@ -198,5 +206,23 @@ mod tests {
         assert_eq!(id, "unix-uid:4294967295");
         assert!(!id.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(UnixPeerPolicy::new([]).is_err());
+    }
+
+    #[tokio::test]
+    async fn trickled_frame_is_cut_off_after_one_io_timeout() {
+        // One byte per second would need 22 s for the header alone; a
+        // per-read timeout never fires, a whole-frame deadline does.
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        let trickle = tokio::spawn(async move {
+            for byte in b"MPCC\x01\x01".iter().cycle().take(HEADER_SIZE) {
+                if writer.write_all(&[*byte]).await.is_err() { return; }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+        let started = std::time::Instant::now();
+        assert!(read_frame(&mut reader).await.is_err());
+        let elapsed = started.elapsed();
+        assert!(elapsed >= IO_TIMEOUT && elapsed < IO_TIMEOUT + std::time::Duration::from_secs(2), "{elapsed:?}");
+        trickle.abort();
     }
 }

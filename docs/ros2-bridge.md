@@ -27,6 +27,8 @@ Message on the sensor topic (`std_msgs/msg/String`, JSON):
 ### ROS 2 → MRP (`RosToMrp`)
 - Subscribes to `mrp/command`. The message is the same JSON envelope the MRP lifecycle server accepts (`submit`, `status`, `cancel`, see [mrp-lifecycle-v0.1](spec/mrp-lifecycle-v0.1.md)) and is parsed with the same strict parser (strict UTF-8, no duplicate keys, exact fields).
 - Bridge-local checks before anything is sent: `(action, target)` must be in the bridge allowlist; the deadline must be in the future and within the server's five-minute bound; the pending queue and the set of tracked commands are bounded.
+- `status` and `cancel` are forwarded only for command IDs submitted through this bridge and still queued or tracked (`reason: unknown` otherwise), so ROS nodes cannot probe or cancel commands the bridge certificate submitted through any other channel. A second `submit` of an ID the bridge still holds is refused locally (`reason: duplicate`).
+- `cancel` is forwarded only for actions in `cancellable` (config key `"cancellable"`). The default is every allowed action except `stop`: on an unauthenticated graph, any node could otherwise withdraw a stop another node issued.
 - The envelope is **re-serialized** from the parsed form, so the server never sees the ROS-side bytes.
 - Forwarding uses `MtlsLifecycleClient` with the bridge's own client certificate (loopback only, at most 32 requests per TLS session, then a fresh session).
 - Non-terminal commands are polled (`poll_interval_s`); only state changes are published.
@@ -36,10 +38,10 @@ Message on `mrp/status`:
 {"command_id":"c1","op":"submit","state":"accepted","reason":null}
 {"command_id":"c2","op":"submit","state":"rejected","reason":"not_allowed"}
 ```
-`reason` is one of `malformed`, `not_allowed`, `deadline`, `busy` (bridge-local decisions), `server` (the server closed the session; it never says why) or `unavailable` (connection failure).
+`reason` is one of `malformed`, `not_allowed`, `deadline`, `busy`, `duplicate`, `unknown` (bridge-local decisions), `server` (the server closed the session; it never says why) or `unavailable` (connection failure).
 
 ## Security model
-- A ROS 2 graph without SROS2 is **unauthenticated**. Any node that can publish on `mrp/command` acts with the bridge certificate's grants, and can query or cancel any command the bridge submitted. Grant the bridge certificate only what every such node may do, keep the bridge allowlist minimal, and enable SROS2 access control for the command topic before any shared deployment.
+- A ROS 2 graph without SROS2 is **unauthenticated**. Any node that can publish on `mrp/command` acts with the bridge certificate's grants, and can query any command the bridge submitted and cancel those whose action is `cancellable`. Grant the bridge certificate only what every such node may do, keep the bridge allowlist minimal, and enable SROS2 access control for the command topic before any shared deployment.
 - The MRP server remains the authority: bridge-allowed actions the server does not grant are rejected (`reason: server`).
 - Observations carry the verified publisher fingerprint (`source_sha256`), not a self-reported identity.
 - The bridge never actuates hardware. Execution remains simulated by the lifecycle ledger.
@@ -52,7 +54,7 @@ Message on `mrp/status`:
           "grants": [{"peer_sha256": "<sensor cert sha256>", "stream_id": 7,
                       "sensor": "temperature", "topic": "msp/temperature"}]},
   "mrp": {"host": "127.0.0.1", "port": 9444, "cert": "bridge.pem", "key": "bridge.key", "ca": "ca.pem",
-          "allowed": [["inspect", "sim-room"]], "poll_interval_s": 1.0}
+          "allowed": [["inspect", "sim-room"]], "cancellable": ["inspect"], "poll_interval_s": 1.0}
 }
 ```
 Either section may be omitted. With a sourced ROS 2 environment:

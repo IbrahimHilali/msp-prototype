@@ -139,3 +139,25 @@ async fn framing_abuse_closes_the_connection() {
     let peer = f.fingerprint("client.pem");
     assert!(ledger.status(&peer, "abuse", unix_time_ms().unwrap()).is_err());
 }
+
+#[tokio::test]
+async fn trickled_request_is_cut_off_after_one_io_timeout() {
+    // One byte per second never trips a per-read timeout; the whole-frame
+    // deadline must end the connection after about IO_TIMEOUT.
+    let f = Fixture::new();
+    let (addr, _ledger, mut rx) = start(&f);
+    let conn = connect(&client(&f, "client"), addr, "localhost").await.unwrap();
+    let frame = encode(&Frame { kind: 2, stream_id: 1, sequence: 1, payload: status("slow") }).unwrap();
+    let (mut tx, _recv) = conn.open_bi().await.unwrap();
+    let started = std::time::Instant::now();
+    let trickle = tokio::spawn(async move {
+        for byte in frame {
+            if tx.write_all(&[byte]).await.is_err() { return; }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    assert!(outcome(&mut rx).await.is_err());
+    let elapsed = started.elapsed();
+    assert!(elapsed < mpcc_quic::IO_TIMEOUT + Duration::from_secs(3), "{elapsed:?}");
+    trickle.abort();
+}

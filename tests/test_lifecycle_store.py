@@ -80,6 +80,21 @@ class CommandLedgerTests(unittest.TestCase):
         with self.assertRaises(LifecycleRejected):
             self.submit(ident="1", now=NOW + 1000)
 
+    def test_one_principal_cannot_exhaust_the_shared_ledger(self):
+        self.ledger.close()
+        self.ledger = CommandLedger(self.path, capacity=4, now_ms=NOW, peer_capacity=2)
+        self.submit(ident="1", deadline=NOW + 1000)
+        self.submit(ident="2", deadline=NOW + 1000)
+        with self.assertRaises(LifecycleRejected):
+            self.submit(ident="3")
+        # Expired tombstones still count, so waiting does not reset the quota.
+        with self.assertRaises(LifecycleRejected):
+            self.submit(ident="4", now=NOW + 200_000, deadline=NOW + 300_000)
+        self.submit(ident="1", peer="peer-b", now=NOW + 200_000, deadline=NOW + 300_000)
+        for bad in (0, 5, 1.0):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                CommandLedger(self.path, capacity=4, now_ms=NOW + 200_000, peer_capacity=bad)
+
     def test_clock_rollback_rejected_across_restart(self):
         self.submit(now=NOW + 500, deadline=NOW + 60_000)
         with self.assertRaises(LifecycleRejected):

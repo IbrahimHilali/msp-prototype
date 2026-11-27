@@ -22,6 +22,10 @@ adapts a real ``rclpy`` node.
 Security note: a ROS 2 graph without SROS2 is unauthenticated. Every node that
 can publish on the command topic acts with the bridge certificate's grants, so
 grant the bridge only what any such node may do and keep ``allowed`` minimal.
+``status`` and ``cancel`` are forwarded only for commands submitted through
+this bridge, and ``cancel`` only for actions in ``cancellable`` (by default
+every allowed action except ``stop``: an unauthenticated node must not be able
+to withdraw a stop that another node issued).
 """
 import argparse
 import asyncio
@@ -43,7 +47,8 @@ DEFAULT_STATUS_TOPIC = "mrp/status"
 MAX_TOPIC_LENGTH = 256
 _TOPIC = re.compile(r"/?[A-Za-z][A-Za-z0-9_]*(/[A-Za-z][A-Za-z0-9_]*)*")
 _TERMINAL = frozenset(state.value for state in TERMINAL_STATES)
-REJECT_REASONS = ("malformed", "not_allowed", "deadline", "busy", "server", "unavailable")
+REJECT_REASONS = ("malformed", "not_allowed", "deadline", "busy", "duplicate", "unknown",
+                  "server", "unavailable")
 
 
 def _now_ms() -> int:
@@ -198,6 +203,7 @@ class RosToMrp:
     """
 
     def __init__(self, graph, client, *, allowed: Iterable[tuple[str, str]],
+                 cancellable: Iterable[str] | None = None,
                  command_topic: str = DEFAULT_COMMAND_TOPIC,
                  status_topic: str = DEFAULT_STATUS_TOPIC,
                  max_pending: int = 64, max_tracked: int = 1024,
@@ -211,6 +217,11 @@ class RosToMrp:
                 raise ValueError("bounds must be positive integers")
         if max_lifetime_ms > MAX_COMMAND_LIFETIME_MS:
             raise ValueError("lifetime bound exceeds the MRP server limit")
+        names = {name for name, _ in allowed}
+        cancellable = names - {"stop"} if cancellable is None else frozenset(cancellable)
+        if not cancellable <= names:
+            raise ValueError("cancellable actions must be allowed actions")
+        self._cancellable = frozenset(cancellable)
         self._client = client
         self._allowed = allowed
         self._max_pending = max_pending
@@ -220,6 +231,9 @@ class RosToMrp:
         self._lock = threading.Lock()
         self._pending = collections.deque()
         self._tracked = {}  # command_id -> last published non-terminal state
+        # command_id -> action name, for every command submitted through this
+        # bridge that is queued or still tracked. Bounded by max_tracked.
+        self._owned = {}
         self._loop = None
         self._wake = None
         self.counters = collections.Counter()
@@ -250,25 +264,44 @@ class RosToMrp:
             if not now < envelope["deadline_ms"] <= now + self._max_lifetime:
                 return self._reject(command_id, op, "deadline")
         with self._lock:
-            busy = len(self._pending) >= self._max_pending or (
-                op == "submit" and len(self._tracked) + len(self._pending) >= self._max_tracked)
-            if not busy:
+            owned = self._owned.get(command_id)
+            if op == "submit":
+                reason = "duplicate" if owned is not None else None
+            elif owned is None:
+                reason = "unknown"  # never forward for commands this bridge did not submit
+            elif op == "cancel" and owned not in self._cancellable:
+                reason = "not_allowed"
+            else:
+                reason = None
+            if reason is None and (len(self._pending) >= self._max_pending or (
+                    op == "submit" and len(self._owned) >= self._max_tracked)):
+                reason = "busy"
+            if reason is None:
+                if op == "submit":
+                    self._owned[command_id] = envelope["action"].name
                 self._pending.append((op, command_id, _wire_envelope(envelope)))
-        if busy:
-            return self._reject(command_id, op, "busy")
+        if reason is not None:
+            return self._reject(command_id, op, reason)
         self.counters["queued"] += 1
         loop, wake = self._loop, self._wake
         if loop is not None and wake is not None:
             loop.call_soon_threadsafe(wake.set)
 
+    def _forget(self, command_id) -> None:
+        self._tracked.pop(command_id, None)
+        with self._lock:
+            self._owned.pop(command_id, None)
+
     async def _forward(self, op, command_id, payload) -> str | None:
         try:
             reply = await self._client.request(payload)
         except LifecycleRequestRejected:
-            self._tracked.pop(command_id, None)
+            self._forget(command_id)
             self._reject(command_id, op, "server")
             return None
         except (OSError, asyncio.TimeoutError):
+            if op == "submit":
+                self._forget(command_id)  # outcome unknown; stop holding a slot
             self._reject(command_id, op, "unavailable")
             return None
         state = reply["state"]
@@ -276,12 +309,14 @@ class RosToMrp:
             self._reject(command_id, op, "server")
             return None
         if state in _TERMINAL:
-            self._tracked.pop(command_id, None)
+            self._forget(command_id)
         elif op in ("submit", "status") and state in (CommandState.ACCEPTED.value,
                                                       CommandState.PENDING.value,
                                                       CommandState.RUNNING.value):
             if command_id in self._tracked or len(self._tracked) < self._max_tracked:
                 self._tracked[command_id] = state
+            else:
+                self._forget(command_id)
         self.counters["forwarded"] += 1
         return state
 
@@ -381,6 +416,7 @@ async def run_bridge(graph, config: dict, stop: asyncio.Event, on_ready=None) ->
                                          mrp["cert"], mrp["key"], mrp["ca"])
             parts["mrp"] = RosToMrp(
                 graph, client, allowed=[tuple(item) for item in mrp["allowed"]],
+                cancellable=mrp.get("cancellable"),
                 command_topic=mrp.get("command_topic", DEFAULT_COMMAND_TOPIC),
                 status_topic=mrp.get("status_topic", DEFAULT_STATUS_TOPIC))
             parts["mrp_client"] = client
