@@ -252,3 +252,43 @@ fn bind_refuses_unsafe_paths() {
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
     });
 }
+
+#[tokio::test]
+async fn supervised_stop_over_unix_socket_beats_ledger_rejection() {
+    use std::collections::BTreeMap;
+    use mpcc_quic::safety::{simulated::SimulatedActuator, AxisLimits, Clock, SafetyConfig, SafetySupervisor,
+                            StopRouter, monotonic_ms};
+    use mpcc_quic::uds::handle_supervised_lifecycle_unix;
+    let dir = Dir::new("supervised");
+    let clock: Clock = Arc::new(monotonic_ms);
+    let device = Arc::new(SimulatedActuator::new(&["joint"], Arc::clone(&clock), &[]));
+    let limits = BTreeMap::from([("joint".to_owned(), AxisLimits::new(-1.0, 1.0, 1.0, 0.1).unwrap())]);
+    let mut config = SafetyConfig::new(limits, vec![]).unwrap();
+    config.heartbeat_timeout_ms = 60_000;
+    config.feedback_timeout_ms = 60_000;
+    let arm = Arc::new(SafetySupervisor::new(device, config, clock).unwrap());
+    arm.heartbeat();
+    arm.reset("op").unwrap();
+    let router = Arc::new(StopRouter::new([("arm-1".to_owned(), Arc::clone(&arm))]));
+    let policy = Arc::new(Capabilities::new([Grant { certificate_sha256: me(), action: "stop".into(),
+                                                     target: "arm-1".into() }]));
+    let ledger = Arc::new(CommandLedger::open(&dir.p("lifecycle.sqlite"), 100, unix_time_ms().unwrap()).unwrap());
+    let server = UnixSocketServer::bind(&dir.p("mrp.sock")).unwrap();
+    let peers = Arc::new(UnixPeerPolicy::new([euid()]).unwrap());
+    let task = tokio::spawn(async move {
+        while let Ok(stream) = server.accept().await {
+            let (p, l, peers, r) = (Arc::clone(&policy), Arc::clone(&ledger), Arc::clone(&peers), Arc::clone(&router));
+            tokio::spawn(async move { let _ = handle_supervised_lifecycle_unix(stream, &peers, &p, &l, &r).await; });
+        }
+    });
+    let stop = submit_with("s1", unix_time_ms().unwrap() + 60_000, "stop", "arm-1");
+    assert_eq!(states(&session(&dir.p("mrp.sock"), std::slice::from_ref(&stop)).await), vec![Some("accepted".to_owned())]);
+    assert!(!arm.armed());
+    arm.heartbeat();
+    arm.reset("op").unwrap();
+    // Duplicate ID: the ledger rejects it, but the stop has already landed.
+    assert_eq!(session(&dir.p("mrp.sock"), &[stop]).await, vec![None]);
+    assert!(!arm.armed());
+    task.abort();
+    let _ = task.await;
+}

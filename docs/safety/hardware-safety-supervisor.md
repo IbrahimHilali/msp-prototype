@@ -12,6 +12,8 @@ Research traceability: research roadmap R5 ("independent safety") and implementa
 | `physical_protocols/safety.py` | `SafetySupervisor`: latched stop, emergency stop, motion envelope, watchdog, interlocks, audit log |
 | `physical_protocols/supervised_server.py` | `SupervisedLifecycleServer`: an authorized MRP `stop` reaches the supervisor before the command ledger |
 | `tests/test_safety_supervisor.py` | 31 simulated-device tests, including concurrency races and injected device faults |
+| `rust/quic/src/safety.rs` | Rust port with the same rules: `ActuatorDevice` trait, `SafetySupervisor`, `StopRouter`, simulated actuator, 12 unit tests |
+| `handle_supervised_lifecycle_connection` (QUIC), `handle_supervised_lifecycle_unix` (Unix socket) | Rust servers that route an authorized `stop` to the `StopRouter` before the ledger; tested end to end in `rust/quic/tests/supervised_stop_handshake.rs` and `uds_lifecycle.rs` |
 
 Only the supervisor holds a device reference. Remote peers, the ledger and protocol servers cannot call the device directly.
 
@@ -25,7 +27,7 @@ Only the supervisor holds a device reference. Remote peers, the ledger and proto
 - **Watchdog (`check()`, run by `start_watchdog`).** Trips on: missing controller heartbeat; unreadable, frozen (device timestamp not advancing) or malformed feedback; device-reported fault; measured position or speed outside the envelope; following error after a move plus `settle_ms`; a stop the driver rejected (retried every cycle); a stop the device has not confirmed within `stop_timeout_ms` (retried). Stopping the watchdog thread latches a stop.
 - **Interlocks.** Named, start open (unknown is unsafe). Opening trips.
 - **Monotonic time only.** Wall-clock changes cannot mask a missed heartbeat.
-- **Remote stop.** `SupervisedLifecycleServer` requires the usual certificate-bound `stop` grant (revoked peers are refused), then stops the target device *before* the ledger runs, so a full ledger, duplicate ID, expired deadline or clock rollback cannot block a stop. A `stop` for an unregistered target stops every registered device.
+- **Remote stop.** `SupervisedLifecycleServer` (Python) and the supervised Rust QUIC/Unix-socket handlers require the usual certificate-bound `stop` grant (revoked peers are refused), then stops the target device *before* the ledger runs, so a full ledger, duplicate ID, expired deadline or clock rollback cannot block a stop. A `stop` for an unregistered target stops every registered device.
 
 ## What software cannot provide
 
@@ -51,7 +53,7 @@ Nothing below can be verified in simulation. Each item needs a recorded test on 
 
 ## Not implemented yet
 
-- Rust/QUIC lifecycle server does not route `stop` through a supervisor (Python reference only).
+- The plain `handle_lifecycle_connection` / `handle_lifecycle_unix` entry points (and the `mpcc-lifecycle` demo binary) still serve without a supervisor; deployments driving a device must use the supervised variants.
 - No MRP motion action on the wire; setpoints are a local API (`SafetySupervisor.execute`) for the controller.
 - No persistent audit sink (the `on_event` hook is provided).
 - No ROS 2 `ros2_control` adapter for `ActuatorDevice`.
