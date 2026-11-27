@@ -15,7 +15,7 @@
 | I8 | MRP lifecycle, idempotency, deadlines and local safety supervision | Durable submit/status/cancel over mTLS and QUIC with restart recovery, shared ledger format. Hardware safety supervision not implemented |
 | I9 | Fuzzing, fault injection, conformance, independent validation | Seeded differential mutation fuzzing and shared conformance fixtures. Coverage-guided fuzzing and independent validation not done |
 | I10 | Reproducible Rust/intrinsics/assembly and middleware benchmarks | Reproducible loopback suite (`scripts/bench.sh`): Rust codec, Rust QUIC, Python mTLS, durable ledger, ROS 2 bridge. Findings: codec not a bottleneck (no SIMD justified); QUIC MSP batching (38 to 12,598 observations/s) and write-only clock persistence (status read 0.9 ms to 14 µs) applied; fsync on submit and durable observations now dominates. Middleware comparisons and ARM64 not done. See [benchmarks](benchmarks/README.md) |
-| I11 | Optional ROS 2 adapter and hardware-in-loop | ROS 2 bridge: verified MSP observations to topics, topic commands to authenticated MRP lifecycle with allowlist/deadline/queue bounds. Tested with mocked `rclpy`; real ROS 2 and hardware-in-loop not done. See [ROS 2 bridge](ros2-bridge.md) |
+| I11 | Optional ROS 2 adapter and hardware-in-loop | ROS 2 bridge: verified MSP observations to topics, topic commands to authenticated MRP lifecycle with allowlist/deadline/queue bounds. Verified against real ROS 2 Jazzy and Humble (rclpy, FastDDS, bridge as its own process; `scripts/ros2-integration.sh`, CI `ros2` job). SROS2 and hardware-in-loop not done. See [ROS 2 bridge](ros2-bridge.md) |
 
 Verification: `bash scripts/release-check.sh` (all CI gates, release builds, lockfile drift, repeated network tests). GitHub Actions is blocked by an account billing limit, so hosted CI has not executed these gates.
 
@@ -71,6 +71,15 @@ No secure transport, real actuator control, or comparative performance improveme
 - Added `ros2_bridge` (MSP to ROS 2 topics, ROS 2 commands to the authenticated MRP lifecycle) and `lifecycle_client` (mTLS client with session rotation). `ObservationReceiver` takes an optional post-persistence listener.
 - Added `scripts/bench.sh`, Rust `mpcc-bench` and `mpcc-quic-bench`, and `benchmarks/bench_python.py`; results and findings in [benchmarks/README.md](benchmarks/README.md).
 - **Verified locally:** bridge tests (real mTLS endpoints, mocked `rclpy`), benchmark smoke run, full `scripts/release-check.sh`.
-- **Not verified:** a real ROS 2 distribution, SROS2, hardware.
+- **Not verified:** a real ROS 2 distribution, SROS2, hardware. *(Real ROS 2 verified 2026-11-27, see below.)*
 - **Resolved from measurements:** QUIC MSP streams carry up to 256 frames (ordering and replay rules unchanged); the clock high-water mark is persisted with every state change and checked in process, so reads no longer fsync.
 - **Still open:** fsync per submit and per durable observation; Python mTLS one-observation-per-connection.
+
+## Real ROS 2 checkpoint — 2026-11-27
+
+- The bridge now runs against real ROS 2 **Jazzy** (Ubuntu 24.04, Python 3.12) and **Humble** (Ubuntu 22.04, Python 3.10) from the official `ros:*-ros-base` images: rclpy, `std_msgs/String`, FastDDS on loopback.
+- `tests/test_ros2_real.py` (skipped without rclpy): command lifecycle over DDS (accepted, running, succeeded; server denial, allowlist and malformed rejections), verified observations to a subscriber with replays filtered, and `python -m physical_protocols.ros2_bridge` as a separate process with SIGINT and SIGTERM shutdown. 10/10 repeated runs pass on each distro; the full Python suite passes inside both images.
+- **Fixed:** the bridge process ignored SIGTERM (`ros2 launch`, systemd, `docker stop`). rclpy's handler shut the ROS context, the spin thread died and the asyncio side kept running. The bridge now initialises rclpy without signal handlers, stops on SIGINT/SIGTERM itself, and also stops if the ROS context goes away.
+- **Finding:** DDS endpoint matching is per side and not simultaneous. With the default volatile QoS, samples published before both writer and reader matched are lost. Tests wait for both sides (`RclpyGraph.matched_subscribers` / `matched_publishers`); operators should treat the first samples after start as best-effort.
+- Run: `bash scripts/ros2-integration.sh` (also part of `release-check.sh` when Docker is available). CI has a `ros2` matrix job (blocked by GitHub billing like the rest).
+- **Not verified:** SROS2 access control, typed interfaces, other RMWs (Cyclone DDS), hardware.

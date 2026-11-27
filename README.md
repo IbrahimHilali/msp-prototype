@@ -9,7 +9,7 @@ Experimental implementation of a physical-world communication ecosystem. **Not p
 - **Performance policy:** optimized safe Rust first, optional SIMD/intrinsics or handwritten assembly only after reproducible profiling.
 - **Local target:** Unix domain sockets; shared memory only after isolation/synchronization design.
 - **MCP:** no runtime dependency or bridge.
-- **ROS 2 bridge (optional):** verified MSP observations to ROS 2 topics and ROS 2 commands to the authenticated MRP lifecycle; tested with a mocked `rclpy`, not yet against a real ROS 2 install. See [docs/ros2-bridge.md](docs/ros2-bridge.md).
+- **ROS 2 bridge (optional):** verified MSP observations to ROS 2 topics and ROS 2 commands to the authenticated MRP lifecycle; tested against real ROS 2 Jazzy and Humble (rclpy + FastDDS, `scripts/ros2-integration.sh`) as well as a mocked `rclpy`. See [docs/ros2-bridge.md](docs/ros2-bridge.md).
 
 ## Run Python reference
 
@@ -32,6 +32,7 @@ cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 bash scripts/verify-ci.sh       # the CI gates
 bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat + bench smoke
 bash scripts/bench.sh [--quick] [OUT.jsonl]   # Rust codec, Rust QUIC, Python + ROS 2 bridge benchmarks
+bash scripts/ros2-integration.sh              # bridge against real ROS 2 Jazzy + Humble (Docker)
 ```
 
 ## Documentation

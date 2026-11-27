@@ -100,22 +100,47 @@ class RclpyGraph:
         self._node = node
         self._string = String
         self._depth = qos_depth
-        self._subscriptions = []  # keep references alive
+        self._subscriptions = {}  # keep references alive
+        self._publishers = {}
 
     def publisher(self, topic: str) -> Callable[[str], None]:
         if not valid_topic(topic):
             raise ValueError("invalid topic name")
         pub = self._node.create_publisher(self._string, topic, self._depth)
+        self._publishers[topic] = pub
 
         def publish(data: str) -> None:
             pub.publish(self._string(data=data))
         return publish
 
+    def matched_subscribers(self, topic: str) -> int:
+        """Subscribers DDS has matched to this bridge's publisher on ``topic``.
+
+        Matching is per endpoint and not simultaneous: a remote node can already
+        see this publisher before writer and reader have matched each other. With
+        the default volatile QoS, samples published in that window are lost.
+        """
+        return self._publishers[topic].get_subscription_count()
+
     def subscribe(self, topic: str, callback: Callable[[str], None]) -> None:
         if not valid_topic(topic):
             raise ValueError("invalid topic name")
-        self._subscriptions.append(self._node.create_subscription(
-            self._string, topic, lambda msg: callback(msg.data), self._depth))
+        if topic in self._subscriptions:
+            raise ValueError("already subscribed")
+        self._subscriptions[topic] = self._node.create_subscription(
+            self._string, topic, lambda msg: callback(msg.data), self._depth)
+
+    def matched_publishers(self, topic: str) -> int:
+        """Remote publishers DDS has matched to this bridge's subscription on ``topic``.
+
+        Humble has no ``Subscription.get_publisher_count``; there the graph count
+        (publishers discovered on the topic) is returned, which can run ahead of
+        the actual match.
+        """
+        subscription = self._subscriptions[topic]
+        if hasattr(subscription, "get_publisher_count"):
+            return subscription.get_publisher_count()
+        return self._node.count_publishers(topic)
 
 
 # -- MSP -> ROS 2 -------------------------------------------------------------
@@ -377,6 +402,45 @@ async def run_bridge(graph, config: dict, stop: asyncio.Event, on_ready=None) ->
             store.close()
 
 
+async def _serve_node(graph, config: dict, spin_stopped: threading.Event, stop_holder: dict) -> None:
+    """Run the bridge until SIGINT/SIGTERM or until the ROS 2 context goes away."""
+    import signal
+
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    stop_holder["stop"] = lambda: loop.call_soon_threadsafe(stop.set)
+    installed = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+            installed.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):  # non-main thread / platform
+            pass
+    if spin_stopped.is_set():
+        stop.set()
+    try:
+        await run_bridge(graph, config, stop)
+    finally:
+        stop_holder.pop("stop", None)
+        for sig in installed:
+            loop.remove_signal_handler(sig)
+
+
+def _init_rclpy(rclpy) -> None:
+    """Initialise rclpy without its own SIGINT/SIGTERM handlers.
+
+    rclpy's default handlers shut the context down but cannot stop the asyncio
+    side, so a SIGTERM (``ros2 launch``, systemd, ``docker stop``) left the
+    bridge running with a dead ROS node. The bridge handles both signals itself.
+    """
+    try:
+        from rclpy.signals import SignalHandlerOptions
+    except ImportError:  # very old rclpy: keep its defaults
+        rclpy.init()
+        return
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="MSP/MRP <-> ROS 2 bridge (simulation only)")
     parser.add_argument("config", help="JSON bridge configuration")
@@ -387,25 +451,42 @@ def main(argv=None) -> int:
         import rclpy
     except ImportError:
         parser.exit(2, "rclpy is not installed; source a ROS 2 environment first\n")
-    rclpy.init()
+    _init_rclpy(rclpy)
     node = rclpy.create_node(args.node_name)
     stop_spin = threading.Event()
+    spin_stopped = threading.Event()
+    stop_holder = {}
 
     def spin():
-        while not stop_spin.is_set() and rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.1)
+        try:
+            while not stop_spin.is_set() and rclpy.ok():
+                rclpy.spin_once(node, timeout_sec=0.1)
+        except Exception:  # context shut down externally (ExternalShutdownException etc.)
+            if not stop_spin.is_set():
+                raise
+        finally:
+            spin_stopped.set()
+            request_stop = stop_holder.get("stop")
+            if request_stop is not None:  # a dead ROS node must not leave the bridge running
+                try:
+                    request_stop()
+                except RuntimeError:  # the event loop already finished
+                    pass
 
     spinner = threading.Thread(target=spin, daemon=True)
     spinner.start()
     try:
-        asyncio.run(run_bridge(RclpyGraph(node), config, asyncio.Event()))
+        asyncio.run(_serve_node(RclpyGraph(node), config, spin_stopped, stop_holder))
     except KeyboardInterrupt:
         pass
     finally:
         stop_spin.set()
         spinner.join(timeout=2)
         node.destroy_node()
-        rclpy.shutdown()
+        if hasattr(rclpy, "try_shutdown"):  # no error if a signal already shut it down
+            rclpy.try_shutdown()
+        else:
+            rclpy.shutdown()
     return 0
 
 
