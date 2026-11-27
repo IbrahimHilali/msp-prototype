@@ -73,6 +73,7 @@ No secure transport, real actuator control, or comparative performance improveme
 - Opt-in non-loopback QUIC ([details](security/rust-quic-experimental.md#opt-in-non-loopback-quic-2026-11-26)).
 - Verified locally with `bash scripts/release-check.sh`, which now also repeats the Unix socket tests.
 - Not done: shared memory, per-process identity binding, multi-host or NAT testing.
+
 ## ROS 2 bridge and benchmark checkpoint — 2026-11-26
 
 - Added `ros2_bridge` (MSP to ROS 2 topics, ROS 2 commands to the authenticated MRP lifecycle) and `lifecycle_client` (mTLS client with session rotation). `ObservationReceiver` takes an optional post-persistence listener.
