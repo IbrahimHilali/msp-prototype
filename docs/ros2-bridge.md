@@ -1,8 +1,8 @@
-# ROS 2 bridge (experimental, simulation only) — 2026-11-26
+# ROS 2 bridge (experimental, simulation only) — 2026-11-26, real ROS 2 verified 2026-11-27
 
 `physical_protocols.ros2_bridge` connects MSP observations and MRP commands to a ROS 2 graph. It is optional: nothing else in the package imports `rclpy`.
 
-**Verification status.** ROS 2 could not be installed in the verification container (the ROS apt and conda mirrors are not reachable from it). The bridge logic is tested against an in-memory graph and against a **mocked `rclpy` / `std_msgs`** that mimics the API surface the bridge uses (`create_node`, `create_publisher`, `create_subscription`, `spin_once`, `String`). The TLS endpoints, ledger and receiver in those tests are the real implementation. Running against a real ROS 2 distribution (Humble/Jazzy) is **not yet verified**.
+**Verification status.** Tested against real ROS 2 **Jazzy** and **Humble** (official `ros:<distro>-ros-base` images: rclpy, `std_msgs`, FastDDS) by `tests/test_ros2_real.py`, which runs the bridge both in-process (separate ROS contexts talking over DDS) and as its own `python -m physical_protocols.ros2_bridge` process, including SIGINT/SIGTERM shutdown. Run it with `bash scripts/ros2-integration.sh` (Docker) or, in a sourced ROS 2 shell, `PYTHONPATH=src:tests:$PYTHONPATH python3 -m unittest tests/test_ros2_real.py -v`; the file is skipped where rclpy is missing. `tests/test_ros2_bridge.py` keeps the logic tests against an in-memory graph and a mocked rclpy so they run everywhere. Not verified: SROS2, other RMWs (Cyclone DDS), hardware.
 
 ## Data flow
 
@@ -62,6 +62,11 @@ Either section may be omitted. With a sourced ROS 2 environment:
 python3 -m physical_protocols.ros2_bridge bridge.json --node-name msp_bridge
 ```
 Without `rclpy` the command exits with status 2 and a message.
+
+The process stops cleanly (exit 0) on SIGINT and SIGTERM, so it can run under `ros2 launch`, systemd or `docker stop`. rclpy is initialised without its own signal handlers: they used to shut the ROS context down while the asyncio side kept running. The bridge also stops if the ROS context goes away.
+
+### Discovery and first messages
+Topics use the default QoS (reliable, volatile, keep-last 10). DDS matches each writer/reader pair from both sides and not at the same moment, so a subscriber can already see the bridge's publisher while samples sent to it are still lost. Treat the first observations and statuses after a node starts as best-effort, and poll `status` for commands whose result matters. `RclpyGraph.matched_subscribers(topic)` and `matched_publishers(topic)` report the bridge-side match (on Humble `matched_publishers` falls back to the graph count, which can run ahead of the match).
 
 ## Proposed typed interfaces (not built yet)
 JSON-in-`String` avoids building an interface package. A typed `msp_interfaces` package would replace it:

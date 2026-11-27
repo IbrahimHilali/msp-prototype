@@ -1,8 +1,9 @@
 """ROS 2 bridge tests: graph logic, real mTLS MRP/MSP endpoints, and a mocked rclpy.
 
-ROS 2 itself is not installed in the verification container, so ``rclpy`` and
-``std_msgs`` are replaced by small fakes that mimic the API surface the bridge
-uses. Everything else (TLS, ledger, receiver) is the real implementation.
+These run without ROS 2: ``rclpy`` and ``std_msgs`` are replaced by small fakes
+that mimic the API surface the bridge uses. Everything else (TLS, ledger,
+receiver) is the real implementation. The same bridge against a real ROS 2
+installation is covered by ``test_ros2_real.py``.
 """
 import asyncio
 import json
@@ -402,17 +403,20 @@ class FakeNode:
 def fake_ros_modules():
     calls = []
     rclpy = types.ModuleType("rclpy")
-    rclpy.init = lambda: calls.append("init")
+    rclpy.init = lambda **kwargs: calls.append(("init", kwargs.get("signal_handler_options")))
     rclpy.shutdown = lambda: calls.append("shutdown")
     rclpy.ok = lambda: True
     rclpy.spin_once = lambda node, timeout_sec: time.sleep(0.005)
     rclpy.nodes = []
     rclpy.create_node = lambda name: rclpy.nodes.append(FakeNode(name)) or rclpy.nodes[-1]
+    signals = types.ModuleType("rclpy.signals")
+    signals.SignalHandlerOptions = types.SimpleNamespace(NO="no-handlers")
+    rclpy.signals = signals
     std_msgs = types.ModuleType("std_msgs")
     msg = types.ModuleType("std_msgs.msg")
     msg.String = FakeString
     std_msgs.msg = msg
-    return {"rclpy": rclpy, "std_msgs": std_msgs, "std_msgs.msg": msg}, calls
+    return {"rclpy": rclpy, "rclpy.signals": signals, "std_msgs": std_msgs, "std_msgs.msg": msg}, calls
 
 
 class MockRclpyTests(unittest.IsolatedAsyncioTestCase):
@@ -444,8 +448,28 @@ class MockRclpyTests(unittest.IsolatedAsyncioTestCase):
                     mock.patch.object(ros2_bridge, "run_bridge", fake_run_bridge):
                 self.assertEqual(ros2_bridge.main([str(path), "--node-name", "test_bridge"]), 0)
         node = modules["rclpy"].nodes[0]
-        self.assertEqual((node.name, node.destroyed, calls), ("test_bridge", True, ["init", "shutdown"]))
+        self.assertEqual((node.name, node.destroyed, calls), ("test_bridge", True, [("init", "no-handlers"), "shutdown"]))
         self.assertIsInstance(seen["graph"], RclpyGraph)
+
+    def test_main_stops_when_ros_context_goes_away(self):
+        modules, _ = fake_ros_modules()
+        alive = {"ok": True}
+        modules["rclpy"].ok = lambda: alive["ok"]
+        stopped = []
+
+        async def fake_run_bridge(graph, config, stop, on_ready=None):
+            alive["ok"] = False  # e.g. the context was shut down from elsewhere
+            await asyncio.wait_for(stop.wait(), 5)
+            stopped.append(True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "bridge.json"
+            path.write_text(json.dumps({"mrp": {"port": 1, "cert": "c", "key": "k", "ca": "a",
+                                                "allowed": [["inspect", "sim-room"]]}}))
+            with mock.patch.dict(sys.modules, modules), \
+                    mock.patch.object(ros2_bridge, "run_bridge", fake_run_bridge):
+                self.assertEqual(ros2_bridge.main([str(path)]), 0)
+        self.assertEqual(stopped, [True])
 
     def test_main_without_rclpy_exits_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
