@@ -185,7 +185,7 @@ type GrantedStream = (String, SensorStream, Option<Observation>);
 pub struct ObservationReceiver {
     streams: Mutex<HashMap<(String, u32), GrantedStream>>,
     store: Option<ObservationStore>,
-    revoked: Mutex<std::collections::HashSet<String>>,
+    credentials: crate::credentials::CredentialStore,
 }
 
 impl ObservationReceiver {
@@ -200,20 +200,28 @@ impl ObservationReceiver {
             }
             streams.insert((peer, stream_id), (sensor, stream, None));
         }
-        Ok(Self { streams: Mutex::new(streams), store, revoked: Mutex::default() })
+        Ok(Self { streams: Mutex::new(streams), store, credentials: crate::credentials::CredentialStore::in_memory()? })
+    }
+
+    /// Use `credentials` (for example a file-backed store shared with the
+    /// lifecycle server) for revocation and key rotation. Grants and stream
+    /// state are keyed by the publisher's principal.
+    pub fn with_credentials(mut self, credentials: crate::credentials::CredentialStore) -> Self {
+        self.credentials = credentials;
+        self
+    }
+
+    /// Permanently revoke a publisher certificate; takes effect on its next frame.
+    pub fn revoke(&self, peer: &str) -> io::Result<()> {
+        self.credentials.revoke(peer, crate::replay::unix_time_ms()?, None)
     }
 
     /// Accept one frame from an authenticated peer. State advances only after
     /// the new high-water mark is durably persisted.
-    /// Revoke a publisher certificate; takes effect on its next frame.
-    pub fn revoke(&self, peer: &str) {
-        self.revoked.lock().unwrap_or_else(|e| e.into_inner()).insert(peer.to_owned());
-    }
-
     pub fn accept(&self, peer: &str, frame: &Frame) -> io::Result<Observation> {
-        if self.revoked.lock().unwrap_or_else(|e| e.into_inner()).contains(peer) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "certificate revoked"));
-        }
+        let principal = self.credentials.resolve(peer, crate::replay::unix_time_ms()?)
+            .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "certificate revoked"))?;
+        let peer = principal.as_str();
         let mut streams = self.streams.lock().map_err(|_| io::Error::other("receiver mutex poisoned"))?;
         let (sensor, stream, latest) = streams.get_mut(&(peer.to_owned(), frame.stream_id))
             .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "no sensor grant"))?;

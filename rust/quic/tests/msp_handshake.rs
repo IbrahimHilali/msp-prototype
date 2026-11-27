@@ -107,7 +107,7 @@ async fn revoked_publisher_is_refused() {
     let r = receiver(&f);
     let (addr, _endpoint, mut rx) = start(&f, &r);
     assert_eq!(publish(&f, "client", addr, &mut rx, &[sample(1, 1.0, 1, "temperature", 7)]).await.unwrap(), 1);
-    r.revoke(&peer);
+    r.revoke(&peer).unwrap();
     assert!(publish(&f, "client", addr, &mut rx, &[sample(2, 2.0, 2, "temperature", 7)]).await.is_err());
     assert_eq!(r.latest(&peer, 7).unwrap().value, 1.0);
 }
