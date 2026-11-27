@@ -6,5 +6,8 @@ name = "physical-protocols"
 version = "0.1.0"
 description = "Experimental MPCC/MSP/MRP reference implementation"
 requires-python = ">=3.10"
+[project.optional-dependencies]
+test = ["hypothesis>=6.100"]
+fuzz = ["atheris>=2.3"]
 [tool.setuptools.packages.find]
 where = ["src"]

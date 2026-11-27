@@ -19,6 +19,7 @@ import sqlite3
 import threading
 
 from .command_lifecycle import CommandState, SimulatedCommand
+from .storage import harden
 
 MAX_COMMAND_LIFETIME_MS = 300_000
 MAX_ID_LENGTH = 128  # UTF-8 bytes, like every limit below
@@ -81,6 +82,7 @@ class CommandLedger:
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         try:
             self._db.execute("PRAGMA busy_timeout=5000")
+            harden(self._db)
             if self._db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise LedgerCorrupted("ledger integrity check failed")
             self._db.execute(
@@ -95,7 +97,8 @@ class CommandLedger:
                 "singleton INTEGER PRIMARY KEY CHECK (singleton = 1),"
                 "last_seen_ms INTEGER NOT NULL)")
             self._recover(now_ms)
-        except sqlite3.DatabaseError as exc:
+        except (sqlite3.DatabaseError, UnicodeDecodeError) as exc:
+            # A damaged file can make SQLite report errors that are not valid UTF-8.
             self._db.close()
             raise LedgerCorrupted("ledger unreadable") from exc
         except BaseException:
@@ -123,6 +126,9 @@ class CommandLedger:
             raise LedgerCorrupted("unknown persisted command state") from exc
         if not (_valid_clock(deadline) and _valid_clock(accepted) and _valid_clock(updated)):
             raise LedgerCorrupted("invalid persisted timestamps")
+        if not all(isinstance(v, str) for v in (peer, ident, action, target)):
+            # Same as the Rust ledger, which cannot read these columns as text.
+            raise LedgerCorrupted("invalid persisted command fields")
         return CommandRecord(peer, ident, action, target, deadline, state, accepted, updated)
 
     def _load(self, peer: str, command_id: str):

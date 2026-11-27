@@ -8,6 +8,7 @@ import sqlite3
 import threading
 
 from .sensor_stream import StreamStatus
+from .storage import harden
 
 
 class ObservationStoreCorrupted(RuntimeError):
@@ -20,6 +21,7 @@ class ObservationStateStore:
         self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         try:
             self._db.execute("PRAGMA busy_timeout=5000")
+            harden(self._db)
             if self._db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ObservationStoreCorrupted("store integrity check failed")
             # Sequences are unsigned 64-bit, beyond SQLite INTEGER, so store as text.
@@ -29,7 +31,8 @@ class ObservationStateStore:
                 "last_sequence TEXT NOT NULL, last_timestamp_ms INTEGER NOT NULL,"
                 "accepted INTEGER NOT NULL, gaps INTEGER NOT NULL,"
                 "PRIMARY KEY(peer, stream_id))")
-        except sqlite3.DatabaseError as exc:
+        except (sqlite3.DatabaseError, UnicodeDecodeError) as exc:
+            # A damaged file can make SQLite report errors that are not valid UTF-8.
             self._db.close()
             raise ObservationStoreCorrupted("store unreadable") from exc
         except BaseException:
@@ -37,14 +40,22 @@ class ObservationStateStore:
             raise
 
     def load(self, peer: str, stream_id: int) -> StreamStatus | None:
-        row = self._db.execute(
-            "SELECT last_sequence, last_timestamp_ms, accepted, gaps FROM msp_streams"
-            " WHERE peer = ? AND stream_id = ?", (peer, stream_id)).fetchone()
+        try:
+            row = self._db.execute(
+                "SELECT last_sequence, last_timestamp_ms, accepted, gaps FROM msp_streams"
+                " WHERE peer = ? AND stream_id = ?", (peer, stream_id)).fetchone()
+        except sqlite3.DatabaseError as exc:  # e.g. text that is not valid UTF-8
+            raise ObservationStoreCorrupted("unreadable persisted stream state") from exc
         if row is None:
             return None
         sequence, timestamp, accepted, gaps = row
-        if not (isinstance(sequence, str) and sequence.isdigit()):
+        # Same rules as the Rust store: ASCII digits only (str.isdigit() also
+        # accepts e.g. "²" and Arabic-Indic digits) and within u64.
+        if not (isinstance(sequence, str) and sequence and sequence.isascii() and sequence.isdigit()
+                and int(sequence) < 2**64):
             raise ObservationStoreCorrupted("invalid persisted sequence")
+        if not all(type(v) is int and v >= 0 for v in (timestamp, accepted, gaps)):
+            raise ObservationStoreCorrupted("invalid persisted stream state")
         return StreamStatus(accepted, gaps, int(sequence), timestamp)
 
     def save(self, peer: str, stream_id: int, status: StreamStatus):

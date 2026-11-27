@@ -31,6 +31,8 @@ cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 ```bash
 bash scripts/verify-ci.sh       # the CI gates
 bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3x network repeat
+                                # + power-loss injection + short fuzzing (if nightly + cargo-fuzz)
+bash scripts/fuzz.sh 300        # coverage-guided fuzzing, 5 minutes per target
 ```
 
 ## Documentation
@@ -40,6 +42,7 @@ bash scripts/release-check.sh   # CI gates + release builds + lockfile drift + 3
 - [MSP latest-value semantics](docs/spec/msp-latest-value-v0.1.md)
 - [MRP authenticated lifecycle and recovery](docs/spec/mrp-lifecycle-v0.1.md)
 - [MPCC over Unix domain sockets](docs/spec/mpcc-unix-socket-v0.1.md)
+- [Fuzzing and power-loss fault injection](docs/security/fault-injection.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 

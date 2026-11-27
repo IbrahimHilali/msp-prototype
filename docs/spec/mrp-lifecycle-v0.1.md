@@ -37,7 +37,8 @@ Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set
 - Deadlines must be in the future and at most 300 000 ms ahead (same bound as the Rust QUIC ledger).
 - Accepted IDs are retained as tombstones after expiry; capacity exhaustion fails closed rather than evicting.
 - A persisted clock high-water mark rejects wall-clock rollback, including across restarts.
-- `PRAGMA integrity_check`, unreadable files and unknown persisted states fail closed at startup.
+- Every store opens SQLite with `PRAGMA synchronous=EXTRA` (verified after setting). In rollback-journal mode the default `FULL` does not fsync the directory after the journal delete that commits a transaction, so a power cut could roll back an acknowledged command, clock high-water mark or observation sequence. See [fault injection](../security/fault-injection.md).
+- `PRAGMA integrity_check`, unreadable files, unknown persisted states, non-text identity fields, invalid UTF-8 and out-of-range numbers fail closed at startup with the same outcome in Python and Rust.
 - On restart: `accepted` stays `accepted`; `running` becomes `failed` (outcome unknown, never reported as success); any non-terminal command past its deadline becomes `expired`.
 
 ## MSP stream recovery

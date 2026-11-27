@@ -1,7 +1,10 @@
 """Seeded mutation fuzzing: Python and Rust must accept and reject the same inputs.
 
 Deterministic (fixed seeds) so a failure reproduces exactly. Covers the MPCC
-frame codec and the MRP lifecycle envelope parser. Not coverage-guided.
+frame codec and the MRP lifecycle envelope parser. The seeded mutations are not
+coverage-guided; ``test_coverage_corpus_*`` additionally replays the corpora
+that coverage-guided cargo-fuzz grew in ``rust/fuzz/corpus`` through both
+implementations (see scripts/fuzz.sh).
 """
 import json
 import pathlib
@@ -127,6 +130,47 @@ class DifferentialFuzzTests(unittest.TestCase):
                 rust_value[1] = float(rust_value[1])
             self.assertEqual(python, rust_value, data)
         self.assertGreater(accepted, 30)
+
+
+    def corpus(self, target):
+        directory = ROOT / "rust/fuzz/corpus" / target
+        data = [p.read_bytes() for p in sorted(directory.iterdir())]
+        self.assertGreater(len(data), 5, target)
+        return data
+
+    def test_coverage_corpus_frames_agree(self):
+        inputs = self.corpus("frame")
+        rust = run_batch([self.roundtrip, "--stdin"], [b.hex() for b in inputs])
+        for data, rust_line in zip(inputs, rust):
+            try:
+                python_line = "ok " + encode(decode(data)).hex()
+            except ProtocolError:
+                python_line = "err"
+            self.assertEqual(python_line, rust_line, data.hex())
+
+    def test_coverage_corpus_envelopes_agree(self):
+        inputs = self.corpus("envelope")
+        rust = run_batch([self.lifecycle, "parse-stdin"], [b.hex() for b in inputs])
+        for data, rust_line in zip(inputs, rust):
+            try:
+                python = canonical(parse_envelope(data))
+            except EnvelopeRejected:
+                python = None
+            self.assertEqual(python, json.loads(rust_line), data)
+
+    def test_coverage_corpus_observations_agree(self):
+        inputs = self.corpus("observation")
+        rust = run_batch([self.lifecycle, "observation-stdin"], [b.hex() for b in inputs])
+        for data, rust_line in zip(inputs, rust):
+            try:
+                o = Observation.parse(data)
+                python = [o.sensor, float(o.value), o.unit, o.timestamp_ms]
+            except (ValueError, TypeError, RecursionError):
+                python = None
+            rust_value = json.loads(rust_line)
+            if rust_value is not None:
+                rust_value[1] = float(rust_value[1])
+            self.assertEqual(python, rust_value, data)
 
 
 if __name__ == "__main__":
