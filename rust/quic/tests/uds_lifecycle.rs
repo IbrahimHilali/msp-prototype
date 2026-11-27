@@ -155,7 +155,7 @@ async fn rejections_close_without_reply() {
     assert_eq!(session(&sock, &[op("status", "abuse")]).await, vec![None]);
 
     // Revocation blocks every operation on the UID identity.
-    policy.revoke(&me());
+    policy.revoke(&me()).unwrap();
     for envelope in [op("status", "x"), op("cancel", "x"), submit("y")] {
         assert_eq!(session(&sock, &[envelope]).await, vec![None]);
     }
@@ -216,7 +216,7 @@ async fn observations_stream_and_replay_after_restart() {
     assert!(receiver.latest(&me(), 7).is_none());
     publish(&sock, &[sample(5, 24.0, 1006)]).await;
     assert_eq!(receiver.latest(&me(), 7).unwrap().value, 24.0);
-    receiver.revoke(&me());
+    receiver.revoke(&me()).unwrap();
     publish(&sock, &[sample(6, 25.0, 1007)]).await;
     assert_eq!(receiver.status(&me(), 7).unwrap().last_sequence, Some(5));
     task.abort();

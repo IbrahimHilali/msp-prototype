@@ -11,6 +11,7 @@ python3 -m unittest discover -s tests -p 'test_rust_differential.py' -v
 python3 -m unittest discover -s tests -p 'test_rust_lifecycle_differential.py' -v
 python3 -m unittest discover -s tests -p 'test_differential_fuzz.py' -v
 python3 -m unittest discover -s tests -p 'test_rust_unix_interop.py' -v
+python3 -m unittest discover -s tests -p 'test_rust_credentials_interop.py' -v
 cargo test --manifest-path rust/quic/Cargo.toml --locked --all-targets
 cargo clippy --manifest-path rust/quic/Cargo.toml --all-targets -- -D warnings
 echo "All local MSP CI gates passed."
