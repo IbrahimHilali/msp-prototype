@@ -14,7 +14,11 @@ peer certificate; a peer can only observe or cancel its own commands.
 Execution (``running``/``succeeded``/``failed``) is driven only by the local
 simulator through :class:`CommandLedger`, never by a remote peer.
 
-This is TLS/TCP, not QUIC. Never connect this endpoint to actuators.
+The same lifecycle is served over a local Unix domain socket by
+:meth:`LifecycleServer.serve_unix`, where identity is the kernel-reported peer
+UID (``unix-uid:<uid>``) instead of a certificate fingerprint.
+
+This is TLS/TCP or a Unix socket, not QUIC. Never connect this endpoint to actuators.
 """
 import asyncio
 import json
@@ -26,6 +30,7 @@ from .lifecycle_store import (CommandLedger, CommandRecord, LifecycleRejected,
                               MAX_ID_LENGTH, MAX_TARGET_LENGTH, _valid_text)
 from .profiles import Action
 from .tls_transport import TransportAuthenticationError, server_context, verified_peer_fingerprint
+from .unix_transport import UnixPeerPolicy, start_unix_server
 
 MAX_ENVELOPE_BYTES = 8192
 MAX_REQUESTS_PER_SESSION = 32
@@ -109,21 +114,31 @@ class LifecycleServer:
 
     def dispatch(self, peer: str, envelope: dict) -> CommandRecord:
         now_ms = self.clock()
-        # A revoked certificate may not submit, observe or cancel anything.
-        self.policy.check_not_revoked(peer)
+        # A revoked or retired certificate may not submit, observe or cancel
+        # anything. Commands belong to the principal, so they stay visible to
+        # the peer across a key rotation.
+        owner = self.policy.principal(peer)
         op = envelope["op"]
         if op == "submit":
             action = envelope["action"]
             self.policy.authorize(peer, action)
-            return self.ledger.submit(peer, envelope["command_id"], action.name, action.target,
+            return self.ledger.submit(owner, envelope["command_id"], action.name, action.target,
                                       envelope["deadline_ms"], now_ms=now_ms)
         if op == "status":
-            return self.ledger.status(peer, envelope["command_id"], now_ms=now_ms)
-        return self.ledger.cancel(peer, envelope["command_id"], now_ms=now_ms)
+            return self.ledger.status(owner, envelope["command_id"], now_ms=now_ms)
+        return self.ledger.cancel(owner, envelope["command_id"], now_ms=now_ms)
 
     async def handle(self, reader, writer):
+        """Serve one mutual-TLS session; identity is the client certificate fingerprint."""
+        await self._session(reader, writer, verified_peer_fingerprint)
+
+    async def handle_unix(self, reader, writer, peers):
+        """Serve one Unix socket session; identity comes from kernel peer credentials."""
+        await self._session(reader, writer, peers.identify)
+
+    async def _session(self, reader, writer, identify):
         try:
-            peer = verified_peer_fingerprint(writer)
+            peer = identify(writer)
             for _ in range(MAX_REQUESTS_PER_SESSION):
                 try:
                     frame = await asyncio.wait_for(read_frame(reader), timeout=REQUEST_TIMEOUT_S)
@@ -146,9 +161,21 @@ class LifecycleServer:
             except (OSError, asyncio.TimeoutError):
                 pass
 
-    async def serve(self, host: str, port: int, certfile: str, keyfile: str, cafile: str):
+    async def serve(self, host: str, port: int, certfile: str = None, keyfile: str = None,
+                    cafile: str = None, *, tls=None):
+        """Serve on loopback. ``tls`` (for example a ``ReloadableServerContext``'s
+        ``context``) replaces the certfile/keyfile/cafile triple."""
         if host not in ("127.0.0.1", "::1", "localhost"):
             raise ValueError("experimental server restricted to loopback")
         return await asyncio.start_server(
-            self.handle, host, port, ssl=server_context(certfile, keyfile, cafile),
+            self.handle, host, port, ssl=tls or server_context(certfile, keyfile, cafile),
             ssl_handshake_timeout=5, limit=64 * 1024)
+
+    async def serve_unix(self, path: str, allowed_uids):
+        """Serve the same lifecycle on a local Unix socket (mode 0600).
+
+        Only processes whose kernel-reported UID is in ``allowed_uids`` may
+        connect; grants and ledger rows use the ``unix-uid:<uid>`` identity.
+        """
+        peers = UnixPeerPolicy(allowed_uids)
+        return await start_unix_server(lambda r, w: self.handle_unix(r, w, peers), path)

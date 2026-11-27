@@ -25,7 +25,7 @@ Loopback only. Never connect to actuators.
 Unknown ops, extra or duplicate keys, non-UTF-8 encodings, non-integer or out-of-range deadlines, and identifiers over their byte limits (`command_id` 128, target 256 UTF-8 bytes) are rejected identically by both parsers (`conformance/mrp-lifecycle-v0.1-envelopes.json`). The reply is an `ACTION_RESULT` frame carrying `{"command_id", "state"}` with the request's stream ID and sequence. Up to 32 requests may share one TLS session or QUIC connection; QUIC then closes with application code 2. **Any rejection closes the session without a reply** (QUIC application code 1); the client reconnects to continue.
 
 ## Revocation
-`CapabilityPolicy.revoke` / `Capabilities::revoke` and `ObservationReceiver.revoke` take effect on the next request, including on connections that are already open. A revoked certificate cannot submit, read status, cancel or publish observations. Revocation state is in memory and must be re-applied by the operator at start-up.
+`CapabilityPolicy.revoke` / `Capabilities::revoke` and `ObservationReceiver.revoke` take effect on the next request, including on connections that are already open. A revoked certificate cannot submit, read status, cancel or publish observations. With a file-backed `CredentialStore` revocation is durable and shared by Python and Rust; commands and stream state belong to the peer's principal so they survive key rotation. See [key rotation and durable revocation](../security/key-rotation-revocation.md).
 
 Remote peers cannot drive execution. `running`, `succeeded` and `failed` are set only by the local simulator through `CommandLedger.transition`.
 
@@ -48,4 +48,4 @@ Observations must have exactly `sensor` (1–128 UTF-8 bytes), `value` (finite n
 One QUIC stream may carry up to 256 back-to-back MPCC observation frames (`send_frames`). The connection still allows one open stream at a time, and the receiver validates and persists each frame in order with the same grant, sequence and timestamp rules. A rejected, truncated or over-long batch closes the connection; frames accepted before the failure stay accepted. A single-frame stream is a batch of one, so existing clients are unaffected. Lifecycle requests keep exactly one frame per stream.
 
 ## Not covered
-Persistent revocation lists, CRL/OCSP and key rotation, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.
+OCSP, lease/heartbeat semantics, replicated ledgers, ledger retention/epochs, independent hardware safety supervision.

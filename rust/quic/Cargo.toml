@@ -15,3 +15,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-ut
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -8,8 +8,8 @@ The Python `tls_transport.py` constructs TLS 1.3-only server and client contexts
 
 ## Important limits
 - This is **TLS over TCP**, not QUIC. No QUIC implementation, multiplexing, or datagram support exists yet.
-- Certificate issuance, expiry, revocation, rotation, and policy distribution are not implemented.
-- Fingerprint pinning requires explicit grant updates after certificate rotation.
+- Certificate issuance and policy distribution are not implemented. Revocation (durable list and X.509 CRL) and zero-downtime rotation are described in [key-rotation-revocation.md](key-rotation-revocation.md).
+- Fingerprint grants follow a rotated certificate through `CredentialStore.rotate`; no grant update is needed.
 - The example server only accepts a single request, has no durable deduplication, and must not be exposed to production traffic.
 - No claims about end-to-end certificate handshake verification until integration tests are run.
 - `tls_transport` requires use of its strict context constructors; arbitrary injected SSL contexts can undermine peer verification.
