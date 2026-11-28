@@ -4,6 +4,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "physical-protocols"
 version = "0.1.0"
+license = { text = "MIT OR Apache-2.0" }
 description = "Experimental MPCC/MSP/MRP reference implementation"
 requires-python = ">=3.10"
 [project.optional-dependencies]
