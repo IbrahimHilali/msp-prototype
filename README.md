@@ -53,3 +53,7 @@ bash scripts/fuzz.sh 300        # coverage-guided fuzzing, 5 minutes per target
 - [Research repository](https://github.com/IbrahimHilali/model-sensor-protocol-research)
 
 The existing loopback TCP examples have **no authentication or encryption**. Do not expose them to untrusted networks or connect them to real actuators.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option. Unless you explicitly state otherwise, any contribution you submit for inclusion is dual licensed as above, without additional terms or conditions.
