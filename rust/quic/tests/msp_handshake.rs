@@ -163,7 +163,7 @@ async fn batched_stream_keeps_order_and_replay_rules() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     conn.close(0u8.into(), b"done");
     client.wait_idle().await;
-    assert_eq!(outcome_for(rx, remote).await.unwrap(), 5);
+    assert_eq!(outcome_for(&mut rx, remote).await.unwrap(), 5);
     assert_eq!(r.latest(&peer, 7).unwrap().value, 5.0);
 
     // Replay inside a batch: frames before it stay accepted, the replay closes the connection.
