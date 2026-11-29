@@ -7,7 +7,16 @@ use mpcc_quic::{client_config, client_endpoint, connect, handle_observation_conn
                 send_frame, send_frames, server_config, MAX_FRAMES_PER_STREAM};
 use mpcc_quic::msp::{ObservationReceiver, ObservationStore, OBSERVATION};
 
-type Outcomes = tokio::sync::mpsc::UnboundedReceiver<std::io::Result<usize>>;
+type Outcomes = tokio::sync::mpsc::UnboundedReceiver<(SocketAddr, std::io::Result<usize>)>;
+
+async fn outcome_for(rx: &mut Outcomes, remote: SocketAddr) -> std::io::Result<usize> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (addr, result) = rx.recv().await.expect("server outcome channel closed");
+            if addr == remote { return result; }
+        }
+    }).await.expect("timed out waiting for matching connection outcome")
+}
 
 fn start(f: &Fixture, receiver: &Arc<ObservationReceiver>) -> (SocketAddr, quinn::Endpoint, Outcomes) {
     let endpoint = listen("127.0.0.1:0".parse().unwrap(),
@@ -20,7 +29,8 @@ fn start(f: &Fixture, receiver: &Arc<ObservationReceiver>) -> (SocketAddr, quinn
             let (r, tx) = (Arc::clone(&r), tx.clone());
             tokio::spawn(async move {
                 if let Ok(conn) = incoming.await {
-                    let _ = tx.send(handle_observation_connection(&conn, &r).await);
+                    let remote = conn.remote_address();
+                    let _ = tx.send((remote, handle_observation_connection(&conn, &r).await));
                 }
             });
         }
@@ -42,6 +52,7 @@ fn sample(sequence: u64, value: f64, ts: i64, sensor: &str, stream_id: u32) -> F
 async fn publish(f: &Fixture, who: &str, addr: SocketAddr, rx: &mut Outcomes, frames: &[Frame]) -> std::io::Result<usize> {
     let client = client_endpoint("127.0.0.1:0".parse().unwrap(),
         client_config(&f.p(&format!("{who}.pem")), &f.p(&format!("{who}.key")), &f.p("ca.pem")).unwrap()).unwrap();
+    let remote = client.local_addr().unwrap();
     let conn = connect(&client, addr, "localhost").await.unwrap();
     for frame in frames {
         if send_frame(&conn, frame).await.is_err() { break; }
@@ -51,7 +62,7 @@ async fn publish(f: &Fixture, who: &str, addr: SocketAddr, rx: &mut Outcomes, fr
     tokio::time::sleep(Duration::from_millis(100)).await;
     conn.close(0u8.into(), b"done");
     client.wait_idle().await;
-    tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap()
+    outcome_for(rx, remote).await
 }
 
 #[tokio::test]
@@ -116,6 +127,7 @@ async fn revoked_publisher_is_refused() {
 async fn publish_raw(f: &Fixture, addr: SocketAddr, rx: &mut Outcomes, streams: &[Vec<u8>]) -> std::io::Result<usize> {
     let client = client_endpoint("127.0.0.1:0".parse().unwrap(),
         client_config(&f.p("client.pem"), &f.p("client.key"), &f.p("ca.pem")).unwrap()).unwrap();
+    let remote = client.local_addr().unwrap();
     let conn = connect(&client, addr, "localhost").await.unwrap();
     for bytes in streams {
         let Ok((mut tx, _rx)) = conn.open_bi().await else { break };
@@ -125,7 +137,7 @@ async fn publish_raw(f: &Fixture, addr: SocketAddr, rx: &mut Outcomes, streams: 
     tokio::time::sleep(Duration::from_millis(100)).await;
     conn.close(0u8.into(), b"done");
     client.wait_idle().await;
-    tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap()
+    outcome_for(rx, remote).await
 }
 
 fn wire(frames: &[Frame]) -> Vec<u8> {
@@ -141,6 +153,7 @@ async fn batched_stream_keeps_order_and_replay_rules() {
     let batch: Vec<Frame> = (1..=5).map(|i| sample(i, i as f64, 100 + i as i64, "temperature", 7)).collect();
     let client = client_endpoint("127.0.0.1:0".parse().unwrap(),
         client_config(&f.p("client.pem"), &f.p("client.key"), &f.p("ca.pem")).unwrap()).unwrap();
+    let remote = client.local_addr().unwrap();
     let conn = connect(&client, addr, "localhost").await.unwrap();
     send_frames(&conn, &batch[..3]).await.unwrap();
     send_frames(&conn, &batch[3..]).await.unwrap();
@@ -150,7 +163,7 @@ async fn batched_stream_keeps_order_and_replay_rules() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     conn.close(0u8.into(), b"done");
     client.wait_idle().await;
-    assert_eq!(tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap().unwrap(), 5);
+    assert_eq!(outcome_for(rx, remote).await.unwrap(), 5);
     assert_eq!(r.latest(&peer, 7).unwrap().value, 5.0);
 
     // Replay inside a batch: frames before it stay accepted, the replay closes the connection.
