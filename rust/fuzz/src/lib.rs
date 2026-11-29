@@ -82,7 +82,7 @@ pub fn check_observation(data: &[u8]) {
 pub fn check_sensor_stream(data: &[u8]) {
     let mut stream = SensorStream::new(7);
     let mut model = StreamStatus::default();
-    for chunk in data.chunks_exact(6) {
+    for chunk in data.as_chunks::<6>().0 {
         let sequence = u64::from(chunk[0]) * 300 + u64::from(chunk[1]);
         let sequence = if chunk[0] == 255 { u64::MAX - u64::from(chunk[1]) } else { sequence };
         let timestamp = i64::from(chunk[2]) * 10 - 20;

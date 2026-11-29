@@ -28,7 +28,7 @@ pub struct Op { pub kind: OpKind, pub peer: usize, pub id: u8, pub advance_ms: i
 
 /// Three bytes per operation; any byte string decodes to a valid workload.
 pub fn decode_ops(data: &[u8]) -> Vec<Op> {
-    data.chunks_exact(3).map(|c| Op {
+    data.as_chunks::<3>().0.iter().map(|c| Op {
         kind: match c[0] % 8 {
             0 | 1 => OpKind::Submit, 2 => OpKind::Status, 3 => OpKind::Cancel,
             4 => OpKind::Run, 5 => OpKind::Succeed, 6 => OpKind::Fail, _ => OpKind::Restart,
